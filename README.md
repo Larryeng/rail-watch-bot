@@ -10,6 +10,7 @@
 
 - **質感黑 Liquid Glass Web UI（隨時隨地監看）**
   - 深邃黑曜石底色 + 動態液態光場 + 磨砂折射卡片 + 游標跟隨高光 + 滑動膠囊導覽。
+  - 車站選擇器仿台鐵官網：縣市／支線分組、常用站，並可直接輸入站名或代碼搜尋（分組資料在 `bot/station_groups.py`）。
   - 手機版底部浮動 Dock，適合隨時在手機上檢視快照、通知紀錄、新增監控與試算票價。
   - 內建 `WEB_ACCESS_TOKEN` 存取密碼保護（HttpOnly Cookie Session）。
 - **Discord Bot 多帳號隔離監控（情境 A）**

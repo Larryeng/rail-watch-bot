@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import hashlib
 import hmac
+import json
 import logging
+import mimetypes
 import secrets
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, status
-from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.types import Scope
 
 from bot.adapters.tdx_client import TDXClient, TDXError
 from bot.adapters.thsr import THSR_BOOKING_URL
@@ -20,12 +24,58 @@ from bot.db import Database
 from bot.fare_service import FareService
 from bot.models import Rail, TicketMix
 from bot.scheduler import WatchScheduler
+from bot.station_groups import build_catalog
 from config import BASE_DIR, TAIPEI_TZ, Settings
 
 log = logging.getLogger(__name__)
 
 WEB_DIR = BASE_DIR / "web"
+STATIC_DIR = WEB_DIR / "static"
 SESSION_COOKIE = "rw_session"
+
+# Windows 會依登錄檔猜檔案類型，常把這幾種判錯，這裡固定下來
+for _ext, _type in (
+    (".js", "text/javascript"),
+    (".css", "text/css"),
+    (".webp", "image/webp"),
+    (".woff2", "font/woff2"),
+):
+    mimetypes.add_type(_type, _ext)
+
+CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
+CACHE_SHORT = "public, max-age=3600"
+
+
+class CachedStaticFiles(StaticFiles):
+    """帶版本號（?v=）的檔案與字型永久快取；其他靜態檔短暫快取。"""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            versioned = b"v=" in scope.get("query_string", b"")
+            is_font = path.replace("\\", "/").startswith("fonts/")
+            response.headers["Cache-Control"] = (
+                CACHE_IMMUTABLE if versioned or is_font else CACHE_SHORT
+            )
+        return response
+
+
+def _asset_version() -> str:
+    """依靜態檔的修改時間與大小產生版本號，檔案一改瀏覽器就會抓新版。"""
+    digest = hashlib.sha1()
+    for f in sorted(STATIC_DIR.glob("*.*")):
+        st = f.stat()
+        digest.update(f"{f.name}:{st.st_mtime_ns}:{st.st_size};".encode())
+    return digest.hexdigest()[:10]
+
+
+def _etag_response(request: Request, body: bytes, media_type: str, cache: str) -> Response:
+    etag = f'"{hashlib.sha1(body).hexdigest()[:20]}"'
+    headers = {"ETag": etag, "Cache-Control": cache}
+    # 經過壓縮或 Cloudflare 時 ETag 可能被加上弱驗證前綴 W/
+    if etag in request.headers.get("if-none-match", ""):
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type=media_type, headers=headers)
 
 
 class LoginRequest(BaseModel):
@@ -76,6 +126,7 @@ def create_web_app(
     bot_status_fn: Callable[[], dict[str, Any]],
 ) -> FastAPI:
     app = FastAPI(title="SharkYY Rail Watch", docs_url=None, redoc_url=None)
+    app.add_middleware(GZipMiddleware, minimum_size=600, compresslevel=6)
     sessions: set[str] = set()
 
     def _auth_required() -> bool:
@@ -104,12 +155,14 @@ def create_web_app(
         return request.url.scheme == "https" or "https" in proto.lower()
 
     # ── Static & Index ───────────────────────────────────────────────────
-    if (WEB_DIR / "static").exists():
-        app.mount("/static", StaticFiles(directory=str(WEB_DIR / "static")), name="static")
+    if STATIC_DIR.exists():
+        app.mount("/static", CachedStaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.get("/", include_in_schema=False)
-    async def index() -> FileResponse:
-        return FileResponse(str(WEB_DIR / "index.html"))
+    async def index(request: Request) -> Response:
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        html = html.replace("__ASSET_V__", _asset_version())
+        return _etag_response(request, html.encode(), "text/html; charset=utf-8", "no-cache")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, Any]:
@@ -150,11 +203,9 @@ def create_web_app(
         return {"ok": True}
 
     # ── Protected Dashboard APIs ─────────────────────────────────────────
-    @app.get("/api/overview", dependencies=[Depends(require_auth)])
-    async def overview() -> dict[str, Any]:
-        stats = await db.get_admin_stats()
+    async def _overview() -> dict[str, Any]:
         return {
-            "stats": stats,
+            "stats": await db.get_admin_stats(),
             "bot": bot_status_fn(),
             "config": {
                 "domain": settings.web_domain,
@@ -176,12 +227,70 @@ def create_web_app(
             "server_time": datetime.now(TAIPEI_TZ).isoformat(timespec="seconds"),
         }
 
-    @app.get("/api/users", dependencies=[Depends(require_auth)])
-    async def list_users() -> list[dict[str, Any]]:
+    async def _users() -> list[dict[str, Any]]:
         users = await db.list_all_users()
         for u in users:
             u["discord_id"] = str(u["discord_id"])
         return users
+
+    async def _watches(
+        rail: str | None = None, status_filter: str | None = None, discord_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        uid = int(discord_id) if (discord_id and discord_id.isdigit()) else None
+        rows = await db.list_all_watches(rail=rail, status=status_filter, discord_id=uid)
+        for r in rows:
+            r["discord_id"] = str(r["discord_id"])
+            r["booking_url"] = THSR_BOOKING_URL if r["rail"] == "THSR" else TRA_QUERY_URL
+        return rows
+
+    async def _notifications(limit: int) -> list[dict[str, Any]]:
+        rows = await db.list_recent_notifications(limit=limit)
+        for r in rows:
+            if r.get("discord_id") is not None:
+                r["discord_id"] = str(r["discord_id"])
+        return rows
+
+    async def _dashboard() -> dict[str, Any]:
+        return {
+            "overview": await _overview(),
+            "snapshots": await db.list_recent_snapshots(limit=24),
+            "notifications": await _notifications(20),
+            "users": await _users(),
+            "watches": await _watches(),
+        }
+
+    @app.get("/api/bootstrap")
+    async def bootstrap(request: Request) -> dict[str, Any]:
+        """首次載入用：登入狀態與整個面板的資料一次給齊。"""
+        authenticated = _is_authenticated(request)
+        return {
+            "auth_required": _auth_required(),
+            "authenticated": authenticated,
+            "domain": settings.web_domain,
+            "data": await _dashboard() if authenticated else None,
+        }
+
+    @app.get("/api/dashboard", dependencies=[Depends(require_auth)])
+    async def dashboard() -> dict[str, Any]:
+        return await _dashboard()
+
+    @app.get("/api/overview", dependencies=[Depends(require_auth)])
+    async def overview() -> dict[str, Any]:
+        return await _overview()
+
+    @app.get("/api/users", dependencies=[Depends(require_auth)])
+    async def list_users() -> list[dict[str, Any]]:
+        return await _users()
+
+    @app.get("/api/stations/catalog", dependencies=[Depends(require_auth)])
+    async def station_catalog(request: Request) -> Response:
+        """雙鐵車站與縣市／支線分組，供選站器使用。"""
+        catalog = build_catalog(
+            await db.search_stations(Rail.TRA, "", limit=500),
+            await db.search_stations(Rail.THSR, "", limit=100),
+        )
+        body = json.dumps(catalog, ensure_ascii=False, separators=(",", ":")).encode()
+        return _etag_response(request, body, "application/json", "private, no-cache")
 
     @app.get("/api/stations", dependencies=[Depends(require_auth)])
     async def search_stations(
@@ -201,12 +310,7 @@ def create_web_app(
         status_filter: str | None = Query(default=None, alias="status"),
         discord_id: str | None = Query(default=None),
     ) -> list[dict[str, Any]]:
-        uid = int(discord_id) if (discord_id and discord_id.isdigit()) else None
-        rows = await db.list_all_watches(rail=rail, status=status_filter, discord_id=uid)
-        for r in rows:
-            r["discord_id"] = str(r["discord_id"])
-            r["booking_url"] = THSR_BOOKING_URL if r["rail"] == "THSR" else TRA_QUERY_URL
-        return rows
+        return await _watches(rail, status_filter, discord_id)
 
     @app.post("/api/watches", dependencies=[Depends(require_auth)])
     async def create_watch(payload: CreateWatchRequest) -> dict[str, Any]:
@@ -319,11 +423,7 @@ def create_web_app(
 
     @app.get("/api/notifications", dependencies=[Depends(require_auth)])
     async def notifications(limit: int = Query(default=30, ge=1, le=100)) -> list[dict[str, Any]]:
-        rows = await db.list_recent_notifications(limit=limit)
-        for r in rows:
-            if r.get("discord_id") is not None:
-                r["discord_id"] = str(r["discord_id"])
-        return rows
+        return await _notifications(limit)
 
     @app.post("/api/fare", dependencies=[Depends(require_auth)])
     async def calc_fare(payload: FareRequest) -> dict[str, Any]:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from bot.adapters.tdx_client import TDXClient
@@ -9,6 +10,8 @@ from bot.models import FareRow, Rail, SeatStatus, Station, TrainOffer, map_thsr_
 log = logging.getLogger(__name__)
 
 THSR_BOOKING_URL = "https://irs.thsrc.com.tw/IMINT/"
+# 時刻表一天內幾乎不變；快取後每次查餘位只需 1 次 TDX 呼叫（原本 2 次）
+TIMETABLE_TTL_SEC = 3600.0
 
 
 class THSRAdapter:
@@ -18,6 +21,9 @@ class THSRAdapter:
 
     def __init__(self, tdx: TDXClient) -> None:
         self.tdx = tdx
+        self._timetables: dict[
+            tuple[str, str, str], tuple[float, dict[str, tuple[str, str]]]
+        ] = {}
 
     async def fetch_stations(self) -> list[Station]:
         data = await self.tdx.get_json("/v2/Rail/THSR/Station")
@@ -73,6 +79,23 @@ class THSRAdapter:
                 result[train_no] = (dep, arr)
         return result
 
+    async def _get_timetable(
+        self, origin_id: str, dest_id: str, travel_date: str, train_nos: set[str]
+    ) -> dict[str, tuple[str, str]]:
+        """取得時刻表（記憶體快取）；若出現快取裡沒有的車次（加班車）就立即重抓。"""
+        key = (origin_id, dest_id, travel_date)
+        now = time.monotonic()
+        cached = self._timetables.get(key)
+        if cached and now - cached[0] < TIMETABLE_TTL_SEC and train_nos <= cached[1].keys():
+            return cached[1]
+        timetable = await self.fetch_timetable(origin_id, dest_id, travel_date)
+        self._timetables = {
+            k: v for k, v in self._timetables.items() if now - v[0] < TIMETABLE_TTL_SEC
+        }
+        if timetable:
+            self._timetables[key] = (now, timetable)
+        return timetable
+
     async def fetch_seat_offers(
         self,
         origin_id: str,
@@ -85,9 +108,6 @@ class THSRAdapter:
         seat_data: Any = await self.tdx.get_json(
             f"/v2/Rail/THSR/AvailableSeatStatus/Train/OD/{origin_id}/to/{dest_id}/TrainDate/{travel_date}"
         )
-        if timetable is None:
-            timetable = await self.fetch_timetable(origin_id, dest_id, travel_date)
-
         # 防禦性解析：TDX 不同版本可能回傳 list 或 {"AvailableSeats": [...]}
         if isinstance(seat_data, dict):
             entries = seat_data.get("AvailableSeats") or seat_data.get("TrainSeats") or []
@@ -95,6 +115,10 @@ class THSRAdapter:
             entries = seat_data
         else:
             entries = []
+
+        if timetable is None:
+            train_nos = {str(e.get("TrainNo", "")).strip() for e in entries} - {""}
+            timetable = await self._get_timetable(origin_id, dest_id, travel_date, train_nos)
 
         offers: list[TrainOffer] = []
         for item in entries:

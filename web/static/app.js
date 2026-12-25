@@ -10,14 +10,23 @@ const STATUS_ZH = {
   expired: "已過期",
 };
 
+const newForm = () => ({
+  rail: "THSR",
+  cabin: 1,
+  mix: { adult: 1, child: 0, elder: 0, disabled: 0 },
+  // 高鐵與台鐵各記一組起訖站，切換時不會洗掉已選的站
+  stations: { THSR: { origin: "", dest: "" }, TRA: { origin: "", dest: "" } },
+});
+
 const state = {
   activeTab: "overview",
-  stations: { THSR: [], TRA: [] },
-  users: [],
+  catalog: null,
+  data: null,
+  dataAt: 0,
   authRequired: false,
   watchFilter: { rail: "", status: "", discord_id: "" },
-  fare: { rail: "THSR", cabin: 1, mix: { adult: 1, child: 0, elder: 0, disabled: 0 } },
-  mw: { rail: "THSR", cabin: 1, mix: { adult: 1, child: 0, elder: 0, disabled: 0 } },
+  fare: newForm(),
+  mw: newForm(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -57,31 +66,52 @@ async function api(url, options = {}) {
   return data;
 }
 
-/* ── 游標液態高光跟隨 ── */
+/* ── 游標液態高光跟隨（每個畫格最多更新一次；觸控裝置不啟用） ── */
 function initLiquidPointer() {
-  document.addEventListener("pointermove", (e) => {
-    const card = e.target.closest(".glass");
-    if (!card) return;
-    const rect = card.getBoundingClientRect();
-    card.style.setProperty("--mx", `${e.clientX - rect.left}px`);
-    card.style.setProperty("--my", `${e.clientY - rect.top}px`);
-  });
+  if (!window.matchMedia("(hover: hover)").matches) return;
+  let last = null;
+  document.addEventListener(
+    "pointermove",
+    (e) => {
+      const idle = last === null;
+      last = e;
+      if (!idle) return;
+      requestAnimationFrame(() => {
+        const card = last.target.closest?.(".glass");
+        if (card) {
+          const rect = card.getBoundingClientRect();
+          card.style.setProperty("--mx", `${last.clientX - rect.left}px`);
+          card.style.setProperty("--my", `${last.clientY - rect.top}px`);
+        }
+        last = null;
+      });
+    },
+    { passive: true }
+  );
 }
 
 /* ── 時鐘 ── */
+const clockFormat = new Intl.DateTimeFormat("zh-TW", {
+  timeZone: "Asia/Taipei",
+  hourCycle: "h23",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
 function startClock() {
   const tick = () => {
-    const fmt = new Intl.DateTimeFormat("zh-TW", {
-      timeZone: "Asia/Taipei",
-      hour12: false,
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-    $("clockText").textContent = `台北 ${fmt.format(new Date())}`;
+    if (document.hidden || state.activeTab !== "overview") return;
+    $("clockText").textContent = `台北 ${clockFormat.format(new Date())}`;
   };
   tick();
   setInterval(tick, 1000);
+}
+
+/** 台北時區的日期（YYYY-MM-DD），offsetDays=1 為明天。 */
+function taipeiDate(offsetDays = 0) {
+  const t = new Date(Date.now() + offsetDays * 86400000);
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Taipei" }).format(t);
 }
 
 /* ── Tab 切換與膠囊滑動動畫 ── */
@@ -106,9 +136,8 @@ function switchTab(tab) {
     b.classList.toggle("active", b.dataset.tab === tab);
   });
   requestAnimationFrame(updateNavIndicator);
-  if (tab === "overview") loadOverview();
-  if (tab === "watches") loadWatches();
-  if (tab === "system") loadSystem();
+  // 資料還新就直接顯示，不重複請求
+  if (Date.now() - state.dataAt > 15000) refreshDashboard();
 }
 
 /* ── 認證 ── */
@@ -127,90 +156,162 @@ function showApp() {
 
 async function boot() {
   initLiquidPointer();
-  startClock();
   bindEvents();
+  StationPicker.init();
+  startClock();
+  $("mwDate").value = taipeiDate(1); // 預設日期設為明天
 
-  // 預設日期設為明天
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  $("mwDate").value = d.toISOString().slice(0, 10);
-
-  const auth = await api("/api/auth/status");
-  state.authRequired = auth.auth_required;
-  $("domainBadge").textContent = auth.domain || "sharkyy.org";
-
-  if (auth.auth_required && !auth.authenticated) {
-    showLogin();
-    return;
+  try {
+    const resp = await window.__boot;
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const first = await resp.json();
+    state.authRequired = first.auth_required;
+    $("domainBadge").textContent = first.domain || "sharkyy.org";
+    if (!first.authenticated) {
+      showLogin();
+      return;
+    }
+    showApp();
+    applyDashboard(first.data);
+    loadStationsWhenIdle();
+  } catch (err) {
+    showApp();
+    showToast(`載入失敗：${err.message}，請按右上角重新整理`, true);
   }
-  showApp();
-  await initData();
-}
-
-async function initData() {
-  await Promise.all([loadStations("THSR"), loadStations("TRA"), loadUsers()]);
-  fillStationSelects("fare", state.fare.rail);
-  fillStationSelects("mw", state.mw.rail);
-  await Promise.all([loadOverview(), loadWatches()]);
 }
 
 /* ── 資料載入 ── */
-async function loadStations(rail) {
+let refreshSeq = 0;
+
+/** 一次取回整個面板的資料；連續觸發時只採用最後一次的結果。 */
+async function refreshDashboard() {
+  const seq = ++refreshSeq;
   try {
-    const rows = await api(`/api/stations?rail=${rail}&limit=250`);
-    state.stations[rail] = rows;
-  } catch {
-    state.stations[rail] = [];
+    const data = await api("/api/dashboard");
+    if (seq === refreshSeq) applyDashboard(data);
+    return true;
+  } catch (e) {
+    if (seq === refreshSeq) showToast(e.message, true);
+    return false;
   }
 }
 
-function fillStationSelects(prefix, rail) {
-  const originEl = $(prefix === "fare" ? "fareOrigin" : "mwOrigin");
-  const destEl = $(prefix === "fare" ? "fareDest" : "mwDest");
-  const list = state.stations[rail] || [];
-  if (!list.length) {
-    const opt = `<option value="">尚未同步車站（請至系統設定同步）</option>`;
-    originEl.innerHTML = opt;
-    destEl.innerHTML = opt;
+const renderedJson = {};
+
+/** 內容沒變就不重畫，保留捲動位置也省下重排。 */
+function renderIfChanged(key, value, render) {
+  const json = JSON.stringify(value);
+  if (renderedJson[key] === json) return;
+  renderedJson[key] = json;
+  render(value);
+}
+
+function applyDashboard(data) {
+  state.data = data;
+  state.dataAt = Date.now();
+  renderOverview(data.overview);
+  renderIfChanged("snapshots", data.snapshots, renderSnapshots);
+  renderIfChanged("notifications", data.notifications, renderNotifications);
+  renderIfChanged("users", data.users, renderUsers);
+  renderWatches();
+}
+
+/* ── 車站欄位 ── */
+async function loadStations(options) {
+  try {
+    state.catalog = await StationPicker.load(options);
+    applyDefaultStations();
+    renderStationFields();
+  } catch (e) {
+    showToast(`車站清單載入失敗：${e.message}`, true);
+  }
+}
+
+function loadStationsWhenIdle() {
+  const run = () => loadStations();
+  if ("requestIdleCallback" in window) requestIdleCallback(run, { timeout: 1500 });
+  else setTimeout(run, 200);
+}
+
+function applyDefaultStations() {
+  const defaults = { THSR: ["台北", "左營"], TRA: ["臺北", "花蓮"] };
+  for (const [rail, [from, to]] of Object.entries(defaults)) {
+    const { stations, byId } = state.catalog[rail];
+    if (stations.length < 2) continue;
+    const idOf = (name) => stations.find((s) => s.name === name)?.id;
+    for (const form of [state.fare, state.mw]) {
+      const picked = form.stations[rail];
+      if (!byId.has(picked.origin)) picked.origin = idOf(from) || stations[0].id;
+      if (!byId.has(picked.dest)) picked.dest = idOf(to) || stations.at(-1).id;
+    }
+  }
+}
+
+function renderStationFields() {
+  document.querySelectorAll(".station-field").forEach((btn) => {
+    const { prefix, end } = btn.dataset;
+    const rail = state[prefix].rail;
+    const info = state.catalog?.[rail];
+    const station = info?.byId.get(state[prefix].stations[rail][end]);
+    btn.querySelector(".sf-name").textContent = station?.name || "—";
+    btn.querySelector(".sf-meta").textContent = station
+      ? [station.county, station.id].filter(Boolean).join(" · ")
+      : info
+      ? "尚未同步車站"
+      : "載入中";
+  });
+}
+
+async function openStationPicker(prefix, end) {
+  if (!state.catalog) await loadStations();
+  if (!state.catalog) return;
+  const form = state[prefix];
+  const rail = form.rail;
+  if (!state.catalog[rail].stations.length) {
+    showToast("尚未同步車站，請到「系統設定」按「同步車站清單」", true);
     return;
   }
-  const html = list
-    .map((s) => `<option value="${escapeHtml(s.station_id)}">${escapeHtml(s.station_name)} (${escapeHtml(s.station_id)})</option>`)
-    .join("");
-  originEl.innerHTML = html;
-  destEl.innerHTML = html;
-
-  // 預設台北 -> 左營 / 花蓮
-  const findId = (name) => (list.find((s) => s.station_name === name) || {}).station_id;
-  const defO = findId("台北") || findId("臺北") || list[0].station_id;
-  const defD =
-    rail === "THSR"
-      ? findId("左營") || list[list.length - 1].station_id
-      : findId("花蓮") || list[Math.min(5, list.length - 1)].station_id;
-  originEl.value = defO;
-  destEl.value = defD;
+  const picked = form.stations[rail];
+  const otherEnd = end === "origin" ? "dest" : "origin";
+  StationPicker.open({
+    catalog: state.catalog,
+    rail,
+    end,
+    current: picked[end],
+    other: picked[otherEnd],
+    onPick: (id) => {
+      // 選到另一端的車站時直接對調，起訖站不會相同
+      if (id === picked[otherEnd]) picked[otherEnd] = picked[end];
+      picked[end] = id;
+      renderStationFields();
+    },
+  });
 }
 
-async function loadUsers() {
-  try {
-    const users = await api("/api/users");
-    state.users = users;
-    const sel = $("watchUserFilter");
-    const prev = sel.value;
-    sel.innerHTML =
-      `<option value="">全部成員</option>` +
-      users
-        .map(
-          (u) =>
-            `<option value="${escapeHtml(u.discord_id)}">${escapeHtml(u.display_name)} (${u.active_count}/${u.max_watches})</option>`
-        )
-        .join("");
-    sel.value = prev;
+function swapStations(prefix) {
+  const picked = state[prefix].stations[state[prefix].rail];
+  [picked.origin, picked.dest] = [picked.dest, picked.origin];
+  renderStationFields();
+}
 
-    $("userList").innerHTML = users.length
-      ? users
-          .map(
-            (u) => `
+/* ── 畫面渲染 ── */
+function renderUsers(users) {
+  const sel = $("watchUserFilter");
+  const prev = sel.value;
+  sel.innerHTML =
+    `<option value="">全部成員</option>` +
+    users
+      .map(
+        (u) =>
+          `<option value="${escapeHtml(u.discord_id)}">${escapeHtml(u.display_name)} (${u.active_count}/${u.max_watches})</option>`
+      )
+      .join("");
+  sel.value = prev;
+
+  $("userList").innerHTML = users.length
+    ? users
+        .map(
+          (u) => `
         <div class="data-item">
           <div>
             <div class="data-title">${escapeHtml(u.display_name)} <span class="badge-soft">${escapeHtml(u.role)}</span></div>
@@ -218,101 +319,93 @@ async function loadUsers() {
           </div>
           <span class="pill-status st-active">${u.active_count} / ${u.max_watches}</span>
         </div>`
-          )
-          .join("")
-      : `<div class="empty-state">尚無成員資料</div>`;
-  } catch (e) {
-    console.warn(e);
-  }
+        )
+        .join("")
+    : `<div class="empty-state">尚無成員資料</div>`;
 }
 
-async function loadOverview() {
-  try {
-    const [ov, snaps, notifs] = await Promise.all([
-      api("/api/overview"),
-      api("/api/snapshots?limit=24"),
-      api("/api/notifications?limit=20"),
-    ]);
+function renderOverview(ov) {
+  $("kpiActiveWatches").textContent = ov.stats.active_watches;
+  $("kpiDedupGroups").textContent = ov.stats.dedup_groups;
+  $("kpiTdxCalls").textContent = ov.stats.tdx_calls_this_month;
+  $("kpiTdxMeta").textContent = ov.config.tdx_configured
+    ? `限流 ${ov.config.tdx_max_req_per_min} 次／分 · 快取 ${ov.stats.cached_fares} 筆`
+    : "尚未設定 TDX 金鑰";
+  $("kpiUsers").textContent = ov.stats.users;
+  $("kpiBotMeta").textContent = ov.bot.online
+    ? `Bot 在線 · ${ov.bot.latency_ms ?? "?"}ms`
+    : ov.bot.enabled
+    ? "Bot 連線中"
+    : "僅 Web UI 模式";
 
-    $("kpiActiveWatches").textContent = ov.stats.active_watches;
-    $("kpiDedupGroups").textContent = ov.stats.dedup_groups;
-    $("kpiTdxCalls").textContent = ov.stats.tdx_calls_this_month;
-    $("kpiTdxMeta").textContent = ov.config.tdx_configured
-      ? `限流 ${ov.config.tdx_max_req_per_min} 次／分 · 快取 ${ov.stats.cached_fares} 筆`
-      : "尚未設定 TDX 金鑰";
-    $("kpiUsers").textContent = ov.stats.users;
-    $("kpiBotMeta").textContent = ov.bot.online
-      ? `Bot 在線 · ${ov.bot.latency_ms ?? "?"}ms`
-      : ov.bot.enabled
-      ? "Bot 連線中"
-      : "僅 Web UI 模式";
+  const pill = $("liveStatusPill");
+  const online = ov.bot.online || ov.config.tdx_configured;
+  pill.classList.toggle("offline", !online);
+  $("liveStatusText").textContent = ov.bot.online
+    ? `在線 · ${ov.bot.latency_ms ?? "?"}ms`
+    : ov.config.tdx_configured
+    ? "TDX 就緒"
+    : "待設定金鑰";
 
-    const pill = $("liveStatusPill");
-    const online = ov.bot.online || ov.config.tdx_configured;
-    pill.classList.toggle("offline", !online);
-    $("liveStatusText").textContent = ov.bot.online
-      ? `在線 · ${ov.bot.latency_ms ?? "?"}ms`
-      : ov.config.tdx_configured
-      ? "TDX 就緒"
-      : "待設定金鑰";
+  $("domainBadge").textContent = ov.config.domain;
+  $("thsrOfficialLink").href = ov.urls.thsr;
+  $("traOfficialLink").href = ov.urls.tra;
 
-    $("domainBadge").textContent = ov.config.domain;
-    $("thsrOfficialLink").href = ov.urls.thsr;
-    $("traOfficialLink").href = ov.urls.tra;
+  renderIfChanged("system", { config: ov.config, bot: ov.bot.online, user: ov.bot.user }, () => renderSystemInfo(ov));
+}
 
-    // Snapshots
-    $("snapshotList").innerHTML = snaps.length
-      ? snaps
-          .map(
-            (s) => `
-        <div class="data-item">
-          <div>
-            <div class="data-title">
-              <span class="rail-tag rail-${escapeHtml(s.rail)}">${s.rail === "THSR" ? "高鐵" : "台鐵"}</span>
-              ${escapeHtml(s.train_no)} 次 · ${escapeHtml(s.origin_name)} → ${escapeHtml(s.dest_name)}
-            </div>
-            <div class="data-sub">${escapeHtml(s.travel_date)} · 檢查於 ${escapeHtml(s.checked_at.replace("T", " ").slice(5, 16))}</div>
+function renderSnapshots(snaps) {
+  $("snapshotList").innerHTML = snaps.length
+    ? snaps
+        .map(
+          (s) => `
+      <div class="data-item">
+        <div>
+          <div class="data-title">
+            <span class="rail-tag rail-${escapeHtml(s.rail)}">${s.rail === "THSR" ? "高鐵" : "台鐵"}</span>
+            ${escapeHtml(s.train_no)} 次 · ${escapeHtml(s.origin_name)} → ${escapeHtml(s.dest_name)}
           </div>
-          <span class="pill-status st-${escapeHtml(s.std_status)}">${STATUS_ZH[s.std_status] || escapeHtml(s.std_status)}</span>
-        </div>`
-          )
-          .join("")
-      : `<div class="empty-state">尚未有餘位快照，新增高鐵監控後會自動產生</div>`;
+          <div class="data-sub">${escapeHtml(s.travel_date)} · 檢查於 ${escapeHtml(s.checked_at.replace("T", " ").slice(5, 16))}</div>
+        </div>
+        <span class="pill-status st-${escapeHtml(s.std_status)}">${STATUS_ZH[s.std_status] || escapeHtml(s.std_status)}</span>
+      </div>`
+        )
+        .join("")
+    : `<div class="empty-state">尚未有餘位快照，新增高鐵監控後會自動產生</div>`;
+}
 
-    // Notifications
-    $("notificationList").innerHTML = notifs.length
-      ? notifs
-          .map(
-            (n) => `
-        <div class="data-item">
-          <div>
-            <div class="data-title">
-              ${escapeHtml(n.origin_name)} → ${escapeHtml(n.dest_name)} · ${escapeHtml(n.train_no)} 次
-            </div>
-            <div class="data-sub">${escapeHtml(n.display_name)} · ${escapeHtml(n.travel_date)} · ${escapeHtml((n.sent_at || "").replace("T", " ").slice(5, 16))}</div>
+function renderNotifications(notifs) {
+  $("notificationList").innerHTML = notifs.length
+    ? notifs
+        .map(
+          (n) => `
+      <div class="data-item">
+        <div>
+          <div class="data-title">
+            ${escapeHtml(n.origin_name)} → ${escapeHtml(n.dest_name)} · ${escapeHtml(n.train_no)} 次
           </div>
-          <span class="pill-status st-${escapeHtml(n.new_status)}">${STATUS_ZH[n.new_status] || escapeHtml(n.new_status)}</span>
-        </div>`
-          )
-          .join("")
-      : `<div class="empty-state">目前尚未有狀態改善通知</div>`;
+          <div class="data-sub">${escapeHtml(n.display_name)} · ${escapeHtml(n.travel_date)} · ${escapeHtml((n.sent_at || "").replace("T", " ").slice(5, 16))}</div>
+        </div>
+        <span class="pill-status st-${escapeHtml(n.new_status)}">${STATUS_ZH[n.new_status] || escapeHtml(n.new_status)}</span>
+      </div>`
+        )
+        .join("")
+    : `<div class="empty-state">目前尚未有狀態改善通知</div>`;
+}
 
-    // System KV
-    $("systemInfoList").innerHTML = [
-      ["對外網域", ov.config.domain],
-      ["存取密碼保護", ov.config.auth_required ? "已啟用" : "未設定（僅建議內網）"],
-      ["TDX API 狀態", ov.config.tdx_configured ? "已設定" : "未設定"],
-      ["高鐵當日檢查週期", `每 ${ov.config.thsr_today_interval_min} 分鐘`],
-      ["高鐵未來檢查時間", "每日 10:05 / 16:05 / 22:05"],
-      ["台鐵餘位模式", ov.config.tra_mode],
-      ["預設通知頻道 ID", ov.config.default_notify_channel_id || "未設定（走 DM）"],
-      ["Discord Bot", ov.bot.online ? `在線 (${ov.bot.user})` : ov.bot.enabled ? "連線中" : "未啟用"],
-    ]
-      .map(([k, v]) => `<div class="kv-row"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`)
-      .join("");
-  } catch (e) {
-    showToast(e.message, true);
-  }
+function renderSystemInfo(ov) {
+  $("systemInfoList").innerHTML = [
+    ["對外網域", ov.config.domain],
+    ["存取密碼保護", ov.config.auth_required ? "已啟用" : "未設定（僅建議內網）"],
+    ["TDX API 狀態", ov.config.tdx_configured ? "已設定" : "未設定"],
+    ["高鐵當日檢查週期", `每 ${ov.config.thsr_today_interval_min} 分鐘`],
+    ["高鐵未來檢查時間", "每日 10:05 / 16:05 / 22:05"],
+    ["台鐵餘位模式", ov.config.tra_mode],
+    ["預設通知頻道 ID", ov.config.default_notify_channel_id || "未設定（走 DM）"],
+    ["Discord Bot", ov.bot.online ? `在線 (${ov.bot.user})` : ov.bot.enabled ? "連線中" : "未啟用"],
+  ]
+    .map(([k, v]) => `<div class="kv-row"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`)
+    .join("");
 }
 
 function formatMix(mix = {}) {
@@ -324,58 +417,62 @@ function formatMix(mix = {}) {
   return parts.join("、") || "全票×1";
 }
 
-async function loadWatches() {
-  const qs = new URLSearchParams();
-  if (state.watchFilter.rail) qs.set("rail", state.watchFilter.rail);
-  if (state.watchFilter.status) qs.set("status", state.watchFilter.status);
-  if (state.watchFilter.discord_id) qs.set("discord_id", state.watchFilter.discord_id);
-
-  try {
-    const rows = await api(`/api/watches?${qs.toString()}`);
-    if (!rows.length) {
-      $("watchGrid").innerHTML = `<div class="panel glass empty-state" style="grid-column: 1 / -1">尚無符合條件的監控任務，點擊右上角「＋ 新增監控」建立第一筆吧。</div>`;
-      return;
-    }
-    $("watchGrid").innerHTML = rows
-      .map(
-        (w) => `
-      <article class="watch-card glass glass-hover">
-        <div class="panel-header" style="margin-bottom:0">
-          <div>
-            <span class="rail-tag rail-${escapeHtml(w.rail)}">${w.rail === "THSR" ? "高鐵" : "台鐵"}</span>
-            <span class="muted small">#${w.id} · ${escapeHtml(w.display_name)}</span>
-          </div>
-          <span class="pill-status st-${escapeHtml(w.status)}">${STATUS_ZH[w.status] || escapeHtml(w.status)}</span>
-        </div>
-        <div class="watch-route">${escapeHtml(w.origin_name)} <span class="muted">→</span> ${escapeHtml(w.dest_name)}</div>
-        <div class="watch-meta">
-          <span>📅 ${escapeHtml(w.travel_date)}</span>
-          <span>🕒 ${escapeHtml(w.time_start)}–${escapeHtml(w.time_end)}</span>
-          <span>🎫 ${escapeHtml(formatMix(w.ticket_mix))}</span>
-          ${w.rail === "THSR" ? `<span>💺 ${w.cabin_class === 2 ? "商務" : "標準"}</span>` : ""}
-          ${w.train_nos?.length ? `<span>🚄 車次 ${escapeHtml(w.train_nos.join(","))}</span>` : ""}
-          ${w.train_types?.length ? `<span>🏷️ ${escapeHtml(w.train_types.join(","))}</span>` : ""}
-        </div>
-        <div class="watch-actions">
-          <button class="btn-liquid sm btn-primary" data-action="check" data-id="${w.id}">即時檢查</button>
-          ${
-            w.status !== "expired"
-              ? `<button class="btn-liquid sm" data-action="toggle" data-id="${w.id}">${w.status === "active" ? "暫停" : "恢復"}</button>`
-              : ""
-          }
-          <a class="btn-liquid sm" href="${escapeHtml(w.booking_url)}" target="_blank" rel="noopener">官網 ↗</a>
-          <button class="btn-liquid sm btn-danger" data-action="delete" data-id="${w.id}">刪除</button>
-        </div>
-      </article>`
-      )
-      .join("");
-  } catch (e) {
-    showToast(e.message, true);
-  }
+/** 篩選在本地進行，切換條件立即生效。 */
+function renderWatches() {
+  const f = state.watchFilter;
+  const rows = (state.data?.watches || []).filter(
+    (w) =>
+      (!f.rail || w.rail === f.rail) &&
+      (!f.status || w.status === f.status) &&
+      (!f.discord_id || w.discord_id === f.discord_id)
+  );
+  renderIfChanged("watches", rows, renderWatchCards);
 }
 
-async function loadSystem() {
-  await Promise.all([loadOverview(), loadUsers()]);
+function renderWatchCards(rows) {
+  if (!rows.length) {
+    $("watchGrid").innerHTML = `<div class="panel glass empty-state" style="grid-column: 1 / -1">尚無符合條件的監控任務，點擊右上角「＋ 新增監控」建立第一筆吧。</div>`;
+    return;
+  }
+  $("watchGrid").innerHTML = rows
+    .map(
+      (w) => `
+    <article class="watch-card glass glass-hover">
+      <div class="panel-header" style="margin-bottom:0">
+        <div>
+          <span class="rail-tag rail-${escapeHtml(w.rail)}">${w.rail === "THSR" ? "高鐵" : "台鐵"}</span>
+          <span class="muted small">#${w.id} · ${escapeHtml(w.display_name)}</span>
+        </div>
+        <span class="pill-status st-${escapeHtml(w.status)}">${STATUS_ZH[w.status] || escapeHtml(w.status)}</span>
+      </div>
+      <div class="watch-route">${escapeHtml(w.origin_name)} <span class="muted">→</span> ${escapeHtml(w.dest_name)}</div>
+      <div class="watch-meta">
+        <span>📅 ${escapeHtml(w.travel_date)}</span>
+        <span>🕒 ${escapeHtml(w.time_start)}–${escapeHtml(w.time_end)}</span>
+        <span>🎫 ${escapeHtml(formatMix(w.ticket_mix))}</span>
+        ${w.rail === "THSR" ? `<span>💺 ${w.cabin_class === 2 ? "商務" : "標準"}</span>` : ""}
+        ${w.train_nos?.length ? `<span>🚄 車次 ${escapeHtml(w.train_nos.join(","))}</span>` : ""}
+        ${w.train_types?.length ? `<span>🏷️ ${escapeHtml(w.train_types.join(","))}</span>` : ""}
+      </div>
+      <div class="watch-actions">
+        <button class="btn-liquid sm btn-primary" data-action="check" data-id="${w.id}">即時檢查</button>
+        ${
+          w.status !== "expired"
+            ? `<button class="btn-liquid sm" data-action="toggle" data-id="${w.id}">${w.status === "active" ? "暫停" : "恢復"}</button>`
+            : ""
+        }
+        <a class="btn-liquid sm" href="${escapeHtml(w.booking_url)}" target="_blank" rel="noopener">官網 ↗</a>
+        <button class="btn-liquid sm btn-danger" data-action="delete" data-id="${w.id}">刪除</button>
+      </div>
+    </article>`
+    )
+    .join("");
+}
+
+/** 視窗開啟時鎖住背景捲動並暫停背景動畫。 */
+function toggleModal(id, open) {
+  $(id).classList.toggle("hidden", !open);
+  document.body.classList.toggle("modal-open", open);
 }
 
 /* ── 互動綁定 ── */
@@ -391,8 +488,10 @@ function bindEvents() {
         body: JSON.stringify({ token: $("loginTokenInput").value }),
       });
       $("loginTokenInput").value = "";
+      state.authRequired = true;
       showApp();
-      await initData();
+      await refreshDashboard();
+      loadStationsWhenIdle();
     } catch (err) {
       $("loginError").textContent = err.message;
       $("loginError").classList.remove("hidden");
@@ -408,11 +507,8 @@ function bindEvents() {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
-  $("refreshAllBtn").addEventListener("click", () => {
-    loadOverview();
-    loadWatches();
-    loadUsers();
-    showToast("已重新整理最新狀態");
+  $("refreshAllBtn").addEventListener("click", async () => {
+    if (await refreshDashboard()) showToast("已重新整理最新狀態");
   });
 
   // 篩選列
@@ -421,16 +517,16 @@ function bindEvents() {
       $("watchRailFilter").querySelectorAll(".seg-btn").forEach((x) => x.classList.remove("active"));
       b.classList.add("active");
       state.watchFilter.rail = b.dataset.rail;
-      loadWatches();
+      renderWatches();
     });
   });
   $("watchStatusFilter").addEventListener("change", (e) => {
     state.watchFilter.status = e.target.value;
-    loadWatches();
+    renderWatches();
   });
   $("watchUserFilter").addEventListener("change", (e) => {
     state.watchFilter.discord_id = e.target.value;
-    loadWatches();
+    renderWatches();
   });
 
   // 監控卡片按鈕
@@ -443,13 +539,11 @@ function bindEvents() {
       if (act === "toggle") {
         await api(`/api/watches/${id}/toggle`, { method: "POST" });
         showToast(`已切換監控 #${id} 狀態`);
-        loadWatches();
-        loadOverview();
+        refreshDashboard();
       } else if (act === "delete") {
         await api(`/api/watches/${id}`, { method: "DELETE" });
         showToast(`已刪除監控 #${id}`);
-        loadWatches();
-        loadOverview();
+        refreshDashboard();
       } else if (act === "check") {
         btn.disabled = true;
         btn.textContent = "查詢中…";
@@ -471,7 +565,7 @@ function bindEvents() {
                 )
                 .join("")
             : `<div class="empty-state">查無符合條件的車次</div>`;
-          $("checkModal").classList.remove("hidden");
+          toggleModal("checkModal", true);
         } finally {
           btn.disabled = false;
           btn.textContent = "即時檢查";
@@ -480,6 +574,11 @@ function bindEvents() {
     } catch (err) {
       showToast(err.message, true);
     }
+  });
+
+  // 起訖站欄位
+  document.querySelectorAll(".station-field").forEach((btn) => {
+    btn.addEventListener("click", () => openStationPicker(btn.dataset.prefix, btn.dataset.end));
   });
 
   // Stepper
@@ -505,7 +604,7 @@ function bindEvents() {
       b.classList.add("active");
       state.fare.rail = b.dataset.rail;
       $("fareCabinField").classList.toggle("hidden", state.fare.rail !== "THSR");
-      fillStationSelects("fare", state.fare.rail);
+      renderStationFields();
     });
   });
   $("fareCabinSwitch").querySelectorAll(".seg-btn").forEach((b) => {
@@ -515,11 +614,7 @@ function bindEvents() {
       state.fare.cabin = Number(b.dataset.cabin);
     });
   });
-  $("fareSwapBtn").addEventListener("click", () => {
-    const o = $("fareOrigin").value;
-    $("fareOrigin").value = $("fareDest").value;
-    $("fareDest").value = o;
-  });
+  $("fareSwapBtn").addEventListener("click", () => swapStations("fare"));
 
   $("fareForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -528,8 +623,8 @@ function bindEvents() {
         method: "POST",
         body: JSON.stringify({
           rail: state.fare.rail,
-          origin_id: $("fareOrigin").value,
-          dest_id: $("fareDest").value,
+          origin_id: state.fare.stations[state.fare.rail].origin,
+          dest_id: state.fare.stations[state.fare.rail].dest,
           cabin_class: state.fare.cabin,
           ticket_mix: state.fare.mix,
         }),
@@ -559,11 +654,11 @@ function bindEvents() {
   });
 
   // Add Watch Modal
-  const openAdd = () => $("addWatchModal").classList.remove("hidden");
+  const openAdd = () => toggleModal("addWatchModal", true);
   $("openAddModalBtn").addEventListener("click", openAdd);
   $("openAddModalHero").addEventListener("click", openAdd);
-  $("closeAddModal").addEventListener("click", () => $("addWatchModal").classList.add("hidden"));
-  $("closeCheckModal").addEventListener("click", () => $("checkModal").classList.add("hidden"));
+  $("closeAddModal").addEventListener("click", () => toggleModal("addWatchModal", false));
+  $("closeCheckModal").addEventListener("click", () => toggleModal("checkModal", false));
 
   $("watchModalRailSwitch").querySelectorAll(".seg-btn").forEach((b) => {
     b.addEventListener("click", () => {
@@ -575,7 +670,7 @@ function bindEvents() {
         state.mw.rail === "THSR"
           ? "高鐵將配合 TDX 官方週期自動檢查，狀態變好立即通知。"
           : "台鐵目前為合規 link_only 模式，提供時刻、票價與官方查詢連結。";
-      fillStationSelects("mw", state.mw.rail);
+      renderStationFields();
     });
   });
   $("mwCabinSwitch").querySelectorAll(".seg-btn").forEach((b) => {
@@ -585,11 +680,7 @@ function bindEvents() {
       state.mw.cabin = Number(b.dataset.cabin);
     });
   });
-  $("mwSwapBtn").addEventListener("click", () => {
-    const o = $("mwOrigin").value;
-    $("mwOrigin").value = $("mwDest").value;
-    $("mwDest").value = o;
-  });
+  $("mwSwapBtn").addEventListener("click", () => swapStations("mw"));
 
   $("addWatchForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -598,8 +689,8 @@ function bindEvents() {
         method: "POST",
         body: JSON.stringify({
           rail: state.mw.rail,
-          origin_id: $("mwOrigin").value,
-          dest_id: $("mwDest").value,
+          origin_id: state.mw.stations[state.mw.rail].origin,
+          dest_id: state.mw.stations[state.mw.rail].dest,
           travel_date: $("mwDate").value,
           time_start: $("mwStart").value,
           time_end: $("mwEnd").value,
@@ -609,9 +700,9 @@ function bindEvents() {
           train_types: $("mwTrainTypes").value,
         }),
       });
-      $("addWatchModal").classList.add("hidden");
+      toggleModal("addWatchModal", false);
       showToast(`已建立監控 #${res.id}`);
-      await Promise.all([loadWatches(), loadOverview(), loadUsers()]);
+      await refreshDashboard();
     } catch (err) {
       showToast(err.message, true);
     }
@@ -627,7 +718,7 @@ function bindEvents() {
           body: JSON.stringify({ target: btn.dataset.refresh }),
         });
         showToast("快取維護完成！");
-        await initData();
+        await Promise.all([refreshDashboard(), loadStations({ refresh: true })]);
       } catch (err) {
         showToast(err.message, true);
       } finally {
@@ -636,12 +727,14 @@ function bindEvents() {
     });
   });
 
-  // 每 60 秒自動背景更新總覽
+  // 每 60 秒背景更新；分頁在背景時暫停，切回來時資料太舊才補抓
+  const appVisible = () => !document.hidden && !$("appShell").classList.contains("hidden");
   setInterval(() => {
-    if (state.activeTab === "overview" && !$("appShell").classList.contains("hidden")) {
-      loadOverview();
-    }
+    if (appVisible() && state.activeTab === "overview") refreshDashboard();
   }, 60000);
+  document.addEventListener("visibilitychange", () => {
+    if (appVisible() && Date.now() - state.dataAt > 60000) refreshDashboard();
+  });
 }
 
 boot();

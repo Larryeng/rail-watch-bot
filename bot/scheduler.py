@@ -148,9 +148,12 @@ class WatchScheduler:
 
         # 先取出所有車次的舊狀態，避免邊更新邊比對導致同群組其他訂閱者漏收通知
         prev_map: dict[str, tuple[SeatStatus, SeatStatus] | None] = {}
+        snaps = await self.db.get_group_snapshots(key)
         for offer in offers:
-            snap = await self.db.get_snapshot(key, offer.train_no)
-            prev_map[offer.train_no] = (snap[0], snap[1]) if snap else None
+            snap = snaps.get(offer.train_no)
+            prev_map[offer.train_no] = (
+                (SeatStatus(snap["std_status"]), SeatStatus(snap["biz_status"])) if snap else None
+            )
 
         if notify and key.rail is Rail.THSR:
             for watch in watchers:
@@ -173,10 +176,7 @@ class WatchScheduler:
                     await self._send_watch_alert(watch, improved_items)
 
         # 全部比對通知後再寫入新快照
-        for offer in offers:
-            await self.db.upsert_snapshot(
-                key, offer.train_no, offer.std_status, offer.biz_status
-            )
+        await self.db.upsert_snapshots(key, offers)
         return offers
 
     async def _send_watch_alert(

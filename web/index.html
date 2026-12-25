@@ -7,12 +7,16 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>SharkYY 雙鐵監控 · Rail Watch</title>
-  <link rel="icon" type="image/jpeg" href="/static/logo.jpg" />
-  <link rel="apple-touch-icon" href="/static/logo.jpg" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="icon" type="image/png" href="/static/favicon-48.png?v=__ASSET_V__" />
+  <link rel="apple-touch-icon" href="/static/logo-180.png?v=__ASSET_V__" />
+  <link rel="preload" href="/static/fonts/inter-latin-var.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/static/styles.css?v=__ASSET_V__" />
+  <script>
+    // 解析 HTML 的同時就先要資料，不等程式檔下載完
+    window.__boot = fetch("/api/bootstrap", { credentials: "same-origin" });
+  </script>
+  <script src="/static/station-picker.js?v=__ASSET_V__" defer></script>
+  <script src="/static/app.js?v=__ASSET_V__" defer></script>
 </head>
 <body>
   <!-- 背景動態液態光場 -->
@@ -28,7 +32,7 @@
   <div id="loginOverlay" class="login-overlay hidden">
     <div class="login-card glass glass-strong">
       <div class="brand-mark lg">
-        <img src="/static/logo.jpg" alt="SharkYY Rail Watch" class="brand-logo" />
+        <img src="/static/logo-144.webp?v=__ASSET_V__" width="72" height="72" alt="SharkYY Rail Watch" class="brand-logo" />
       </div>
       <h1>SharkYY Rail Watch</h1>
       <p class="muted">輸入存取密碼以解鎖雙鐵即時監控面板</p>
@@ -53,7 +57,7 @@
     <header class="top-bar glass">
       <div class="top-left">
         <div class="brand-mark">
-          <img src="/static/logo.jpg" alt="SharkYY Rail Watch" class="brand-logo" />
+          <img src="/static/logo-144.webp?v=__ASSET_V__" width="72" height="72" alt="SharkYY Rail Watch" class="brand-logo" />
         </div>
         <div>
           <div class="brand-title">Rail Watch</div>
@@ -196,15 +200,17 @@
             </div>
 
             <div class="station-pair">
-              <div class="field">
-                <label>出發站</label>
-                <select id="fareOrigin" class="glass-select full" required></select>
-              </div>
-              <button type="button" id="fareSwapBtn" class="icon-btn glass-chip swap-btn" title="交換起訖站">⇄</button>
-              <div class="field">
-                <label>到達站</label>
-                <select id="fareDest" class="glass-select full" required></select>
-              </div>
+              <button type="button" class="station-field" data-prefix="fare" data-end="origin" aria-haspopup="dialog">
+                <span class="sf-label">出發站</span>
+                <span class="sf-name">—</span>
+                <span class="sf-meta">&nbsp;</span>
+              </button>
+              <button type="button" id="fareSwapBtn" class="icon-btn glass-chip swap-btn" aria-label="交換起訖站" title="交換起訖站">⇄</button>
+              <button type="button" class="station-field" data-prefix="fare" data-end="dest" aria-haspopup="dialog">
+                <span class="sf-label">到達站</span>
+                <span class="sf-name">—</span>
+                <span class="sf-meta">&nbsp;</span>
+              </button>
             </div>
 
             <div id="fareCabinField" class="field">
@@ -344,15 +350,17 @@
         </div>
 
         <div class="station-pair">
-          <div class="field">
-            <label>出發站</label>
-            <select id="mwOrigin" class="glass-select full" required></select>
-          </div>
-          <button type="button" id="mwSwapBtn" class="icon-btn glass-chip swap-btn" title="交換">⇄</button>
-          <div class="field">
-            <label>到達站</label>
-            <select id="mwDest" class="glass-select full" required></select>
-          </div>
+          <button type="button" class="station-field" data-prefix="mw" data-end="origin" aria-haspopup="dialog">
+            <span class="sf-label">出發站</span>
+            <span class="sf-name">—</span>
+            <span class="sf-meta">&nbsp;</span>
+          </button>
+          <button type="button" id="mwSwapBtn" class="icon-btn glass-chip swap-btn" aria-label="交換起訖站" title="交換起訖站">⇄</button>
+          <button type="button" class="station-field" data-prefix="mw" data-end="dest" aria-haspopup="dialog">
+            <span class="sf-label">到達站</span>
+            <span class="sf-name">—</span>
+            <span class="sf-meta">&nbsp;</span>
+          </button>
         </div>
 
         <div class="three-col">
@@ -447,9 +455,38 @@
     </div>
   </div>
 
+  <!-- 車站選擇器（縣市／支線分組，仿台鐵官網） -->
+  <dialog id="stationPicker" class="picker" aria-labelledby="pickerTitle">
+    <div class="picker-card">
+      <div class="picker-head">
+        <h3 id="pickerTitle">選擇車站</h3>
+        <button type="button" id="pickerClose" class="icon-btn glass-chip" aria-label="關閉">✕</button>
+      </div>
+      <input
+        id="pickerSearch"
+        type="text"
+        inputmode="search"
+        enterkeyhint="done"
+        class="glass-input full"
+        placeholder="輸入站名或代碼"
+        aria-label="搜尋車站"
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <div id="pickerBrowse">
+        <div id="pickerTabs" class="seg-group full">
+          <button type="button" class="seg-btn" data-mode="counties">縣市</button>
+          <button type="button" class="seg-btn" data-mode="lines">支線</button>
+        </div>
+        <div id="pickerGroups" class="picker-groups"></div>
+      </div>
+      <p id="pickerStatus" class="picker-status" role="status"></p>
+      <div id="pickerStations" class="picker-stations"></div>
+    </div>
+  </dialog>
+
   <!-- Toast 通知氣泡 -->
   <div id="toast" class="toast glass glass-strong hidden"></div>
 
-  <script src="/static/app.js"></script>
 </body>
 </html>

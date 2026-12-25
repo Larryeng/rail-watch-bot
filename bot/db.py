@@ -6,7 +6,16 @@ from pathlib import Path
 
 import aiosqlite
 
-from bot.models import FareRow, Rail, SeatStatus, Station, TicketMix, WatchGroupKey, WatchRecord
+from bot.models import (
+    FareRow,
+    Rail,
+    SeatStatus,
+    Station,
+    TicketMix,
+    TrainOffer,
+    WatchGroupKey,
+    WatchRecord,
+)
 from config import TAIPEI_TZ
 
 SCHEMA_SQL = """
@@ -90,12 +99,23 @@ CREATE TABLE IF NOT EXISTS notifications (
 CREATE INDEX IF NOT EXISTS idx_notif_watch_train
 ON notifications (watch_id, train_no, sent_at);
 
+CREATE INDEX IF NOT EXISTS idx_notif_sent
+ON notifications (sent_at);
+
+CREATE INDEX IF NOT EXISTS idx_snapshot_checked
+ON seat_snapshots (checked_at);
+
 CREATE TABLE IF NOT EXISTS api_state (
     key              TEXT PRIMARY KEY,
     value            TEXT NOT NULL,
     updated_at       TEXT NOT NULL
 );
 """
+
+
+def _fold_tai(text: str) -> str:
+    """台鐵站名用「臺」、高鐵用「台」；比對時一律視為同一個字。"""
+    return text.replace("臺", "台")
 
 
 def _now_iso() -> str:
@@ -112,6 +132,8 @@ class Database:
         self._conn = await aiosqlite.connect(self.db_path)
         self._conn.row_factory = aiosqlite.Row
         await self._conn.execute("PRAGMA journal_mode=WAL;")
+        # WAL 模式下 NORMAL 不會損毀資料庫，且省去每次 commit 的磁碟同步（樹莓派 SD 卡差異明顯）
+        await self._conn.execute("PRAGMA synchronous=NORMAL;")
         await self._conn.execute("PRAGMA foreign_keys=ON;")
         await self._conn.executescript(SCHEMA_SQL)
         await self._conn.commit()
@@ -219,15 +241,15 @@ class Database:
         return datetime.now(TAIPEI_TZ) - latest < timedelta(days=ttl_days)
 
     async def search_stations(self, rail: Rail, query: str, limit: int = 25) -> list[Station]:
-        q = query.strip()
+        q = _fold_tai(query.strip())
         if q:
             like = f"%{q}%"
             sql = """
                 SELECT rail, station_id, station_name FROM stations
-                WHERE rail = ? AND (station_name LIKE ? OR station_id LIKE ?)
+                WHERE rail = ? AND (REPLACE(station_name, '臺', '台') LIKE ? OR station_id LIKE ?)
                 ORDER BY
-                    CASE WHEN station_name = ? THEN 0
-                         WHEN station_name LIKE ? THEN 1
+                    CASE WHEN REPLACE(station_name, '臺', '台') = ? THEN 0
+                         WHEN REPLACE(station_name, '臺', '台') LIKE ? THEN 1
                          ELSE 2 END,
                     station_id
                 LIMIT ?
@@ -250,10 +272,10 @@ class Database:
         async with self.conn.execute(
             """
             SELECT rail, station_id, station_name FROM stations
-            WHERE rail = ? AND (station_id = ? OR station_name = ?)
+            WHERE rail = ? AND (station_id = ? OR REPLACE(station_name, '臺', '台') = ?)
             LIMIT 1
             """,
-            (rail.value, key, key),
+            (rail.value, key, _fold_tai(key)),
         ) as cur:
             row = await cur.fetchone()
         if row:
@@ -471,25 +493,10 @@ class Database:
         return grouped
 
     # ── Snapshots & Notifications ────────────────────────────────────────
-    async def get_snapshot(
-        self, key: WatchGroupKey, train_no: str
-    ) -> tuple[SeatStatus, SeatStatus, str] | None:
-        async with self.conn.execute(
-            """
-            SELECT std_status, biz_status, checked_at FROM seat_snapshots
-            WHERE rail = ? AND origin_id = ? AND dest_id = ? AND travel_date = ? AND train_no = ?
-            """,
-            (key.rail.value, key.origin_id, key.dest_id, key.travel_date, train_no),
-        ) as cur:
-            row = await cur.fetchone()
-        if not row:
-            return None
-        return (SeatStatus(row["std_status"]), SeatStatus(row["biz_status"]), row["checked_at"])
-
-    async def upsert_snapshot(
-        self, key: WatchGroupKey, train_no: str, std_status: SeatStatus, biz_status: SeatStatus
-    ) -> None:
-        await self.conn.execute(
+    async def upsert_snapshots(self, key: WatchGroupKey, offers: list[TrainOffer]) -> None:
+        """整批寫入同一群組的餘位快照（單一交易，避免每班車各寫一次磁碟）。"""
+        now = _now_iso()
+        await self.conn.executemany(
             """
             INSERT INTO seat_snapshots
             (rail, origin_id, dest_id, travel_date, train_no, std_status, biz_status, checked_at)
@@ -499,16 +506,19 @@ class Database:
                 biz_status = excluded.biz_status,
                 checked_at = excluded.checked_at
             """,
-            (
-                key.rail.value,
-                key.origin_id,
-                key.dest_id,
-                key.travel_date,
-                train_no,
-                std_status.value,
-                biz_status.value,
-                _now_iso(),
-            ),
+            [
+                (
+                    key.rail.value,
+                    key.origin_id,
+                    key.dest_id,
+                    key.travel_date,
+                    o.train_no,
+                    o.std_status.value,
+                    o.biz_status.value,
+                    now,
+                )
+                for o in offers
+            ],
         )
         await self.conn.commit()
 
@@ -574,31 +584,28 @@ class Database:
 
     async def get_admin_stats(self) -> dict:
         ym = datetime.now(TAIPEI_TZ).strftime("%Y-%m")
-        async with self.conn.execute("SELECT COUNT(*) AS cnt FROM users") as cur:
-            users_cnt = (await cur.fetchone())["cnt"]
-        async with self.conn.execute(
-            "SELECT COUNT(*) AS cnt FROM watchlists WHERE status = 'active'"
-        ) as cur:
-            active_watches = (await cur.fetchone())["cnt"]
         async with self.conn.execute(
             """
-            SELECT COUNT(*) AS cnt FROM (
-                SELECT DISTINCT rail, origin_id, dest_id, travel_date
-                FROM watchlists WHERE status = 'active'
-            )
-            """
+            SELECT
+                (SELECT COUNT(*) FROM users) AS users,
+                (SELECT COUNT(*) FROM watchlists WHERE status = 'active') AS active_watches,
+                (SELECT COUNT(*) FROM (
+                    SELECT DISTINCT rail, origin_id, dest_id, travel_date
+                    FROM watchlists WHERE status = 'active'
+                )) AS dedup_groups,
+                (SELECT COUNT(*) FROM fare_cache) AS cached_fares,
+                (SELECT value FROM api_state WHERE key = ?) AS calls
+            """,
+            (f"tdx_calls_{ym}",),
         ) as cur:
-            dedup_groups = (await cur.fetchone())["cnt"]
-        async with self.conn.execute("SELECT COUNT(*) AS cnt FROM fare_cache") as cur:
-            cached_fares = (await cur.fetchone())["cnt"]
-        calls_raw = await self.get_state(f"tdx_calls_{ym}")
+            row = await cur.fetchone()
         return {
-            "users": users_cnt,
-            "active_watches": active_watches,
-            "dedup_groups": dedup_groups,
-            "cached_fares": cached_fares,
+            "users": row["users"],
+            "active_watches": row["active_watches"],
+            "dedup_groups": row["dedup_groups"],
+            "cached_fares": row["cached_fares"],
             "month": ym,
-            "tdx_calls_this_month": int(calls_raw) if calls_raw else 0,
+            "tdx_calls_this_month": int(row["calls"]) if row["calls"] else 0,
         }
 
     # ── Web Dashboard Queries ────────────────────────────────────────────
@@ -665,7 +672,7 @@ class Database:
             FROM seat_snapshots s
             LEFT JOIN stations os ON os.rail = s.rail AND os.station_id = s.origin_id
             LEFT JOIN stations ds ON ds.rail = s.rail AND ds.station_id = s.dest_id
-            ORDER BY s.checked_at DESC
+            ORDER BY s.checked_at DESC, s.origin_id, s.dest_id, s.travel_date, s.train_no
             LIMIT ?
             """,
             (limit,),
