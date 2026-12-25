@@ -31,6 +31,7 @@ def _parse_optional_int(raw: str) -> int | None:
 class Settings:
     discord_token: str
     discord_guild_id: int | None
+    default_notify_channel_id: int | None
     admin_ids: frozenset[int]
     tdx_client_id: str
     tdx_client_secret: str
@@ -80,6 +81,9 @@ def load_settings() -> Settings:
     return Settings(
         discord_token=os.getenv("DISCORD_TOKEN", "").strip(),
         discord_guild_id=_parse_optional_int(os.getenv("DISCORD_GUILD_ID", "")),
+        default_notify_channel_id=_parse_optional_int(
+            os.getenv("DEFAULT_NOTIFY_CHANNEL_ID", "1586059963594309755")
+        ),
         admin_ids=_parse_int_set(os.getenv("ADMIN_IDS", "")),
         tdx_client_id=os.getenv("TDX_CLIENT_ID", "").strip(),
         tdx_client_secret=os.getenv("TDX_CLIENT_SECRET", "").strip(),

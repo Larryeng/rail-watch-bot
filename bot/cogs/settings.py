@@ -15,6 +15,7 @@ class SettingsCog(commands.GroupCog, group_name="settings", description="個人�
             interaction.user.display_name,
             default_max_watches=self.bot.settings.default_max_watches,
             is_admin=interaction.user.id in self.bot.settings.admin_ids,
+            default_notify_channel_id=self.bot.settings.default_notify_channel_id,
         )
 
     @app_commands.command(name="notify", description="設定有票提醒要私訊 DM 還是發送到指定頻道")

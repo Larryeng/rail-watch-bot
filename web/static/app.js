@@ -305,6 +305,7 @@ async function loadOverview() {
       ["高鐵當日檢查週期", `每 ${ov.config.thsr_today_interval_min} 分鐘`],
       ["高鐵未來檢查時間", "每日 10:05 / 16:05 / 22:05"],
       ["台鐵餘位模式", ov.config.tra_mode],
+      ["預設通知頻道 ID", ov.config.default_notify_channel_id || "未設定（走 DM）"],
       ["Discord Bot", ov.bot.online ? `在線 (${ov.bot.user})` : ov.bot.enabled ? "連線中" : "未啟用"],
     ]
       .map(([k, v]) => `<div class="kv-row"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`)

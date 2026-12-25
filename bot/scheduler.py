@@ -225,9 +225,14 @@ class WatchScheduler:
         view = build_booking_view(url, f"開啟{watch.rail.label}官方訂票頁")
 
         user_row = await self.db.get_user(watch.discord_id)
-        target_channel_id = watch.target_channel or (
-            user_row["notify_channel"] if user_row and user_row["notify_mode"] == "channel" else None
-        )
+        if watch.target_channel:
+            target_channel_id = watch.target_channel
+        elif user_row and user_row["notify_mode"] == "channel":
+            target_channel_id = user_row["notify_channel"] or self.settings.default_notify_channel_id
+        elif user_row and user_row["notify_mode"] == "dm":
+            target_channel_id = None
+        else:
+            target_channel_id = self.settings.default_notify_channel_id
 
         delivered = False
         if self.bot is None:

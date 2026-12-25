@@ -36,6 +36,7 @@ class WatchCog(commands.GroupCog, group_name="watch", description="管理個人�
             interaction.user.display_name,
             default_max_watches=self.bot.settings.default_max_watches,
             is_admin=interaction.user.id in self.bot.settings.admin_ids,
+            default_notify_channel_id=self.bot.settings.default_notify_channel_id,
         )
 
     @app_commands.command(name="add", description="新增一筆監控任務（每個 Discord 帳號獨立計算配額）")

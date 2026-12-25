@@ -134,6 +134,7 @@ class Database:
         display_name: str,
         default_max_watches: int = 5,
         is_admin: bool = False,
+        default_notify_channel_id: int | None = None,
     ) -> dict:
         role = "admin" if is_admin else "member"
         async with self.conn.execute(
@@ -141,12 +142,21 @@ class Database:
         ) as cur:
             row = await cur.fetchone()
         if row is None:
+            notify_mode = "channel" if default_notify_channel_id else "dm"
             await self.conn.execute(
                 """
-                INSERT INTO users (discord_id, display_name, role, max_watches, created_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO users (discord_id, display_name, role, max_watches, notify_mode, notify_channel, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (discord_id, display_name, role, default_max_watches, _now_iso()),
+                (
+                    discord_id,
+                    display_name,
+                    role,
+                    default_max_watches,
+                    notify_mode,
+                    default_notify_channel_id,
+                    _now_iso(),
+                ),
             )
             await self.conn.commit()
         else:

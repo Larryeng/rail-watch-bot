@@ -163,6 +163,11 @@ def create_web_app(
                 "thsr_today_interval_min": settings.thsr_today_interval_min,
                 "tra_mode": settings.tra_mode,
                 "auth_required": _auth_required(),
+                "default_notify_channel_id": (
+                    str(settings.default_notify_channel_id)
+                    if settings.default_notify_channel_id
+                    else None
+                ),
             },
             "urls": {
                 "thsr": THSR_BOOKING_URL,
@@ -238,6 +243,7 @@ def create_web_app(
             payload.owner_label.strip() or ("Web 控制台" if owner_id == 0 else str(owner_id)),
             default_max_watches=settings.default_max_watches,
             is_admin=is_admin,
+            default_notify_channel_id=settings.default_notify_channel_id,
         )
 
         cabin_class = payload.cabin_class if rail_enum is Rail.THSR else 1

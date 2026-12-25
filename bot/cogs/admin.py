@@ -57,6 +57,7 @@ class AdminCog(commands.GroupCog, group_name="admin", description="管理員控�
             member.display_name,
             default_max_watches=self.bot.settings.default_max_watches,
             is_admin=self._is_admin(member.id),
+            default_notify_channel_id=self.bot.settings.default_notify_channel_id,
         )
         await self.bot.db.set_user_max_watches(member.id, max_watches)
         await interaction.response.send_message(
