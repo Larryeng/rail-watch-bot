@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import urlencode
 
 from bot.adapters.tdx_client import TDXClient
 from bot.models import (
@@ -17,9 +18,33 @@ from bot.models import (
 log = logging.getLogger(__name__)
 
 TRA_BOOKING_URL = "https://tip.railway.gov.tw/tra-tip-web/tip/tip001/tip121/query"
+TRA_SEARCH_URL = "https://tip.railway.gov.tw/tra-tip-web/tip/tip001/tip112/querybytime"
 
 # TDX 限制單次餘位查詢的時間區段不可超過 8 小時
 SEAT_WINDOW_MAX = timedelta(hours=8)
+
+
+def tra_search_url(
+    origin_id: str,
+    origin_name: str,
+    dest_id: str,
+    dest_name: str,
+    travel_date: str,
+    time_start: str,
+    time_end: str,
+) -> str:
+    """台鐵官網的車次查詢結果頁：已帶入日期、起訖站與時段，只列對號車，每班都有訂票按鈕。"""
+    query = {
+        "rideDate": travel_date.replace("-", "/"),
+        "startStation": f"{origin_id}-{origin_name}",
+        "endStation": f"{dest_id}-{dest_name}",
+        "transfer": "ONE",
+        "startOrEndTime": "true",
+        "startTime": time_start,
+        "endTime": time_end,
+        "trainTypeList": "RESERVED_TRAIN",
+    }
+    return f"{TRA_SEARCH_URL}?{urlencode(query, safe='/:')}"
 
 
 def split_window(start: str, end: str) -> list[tuple[str, str]]:

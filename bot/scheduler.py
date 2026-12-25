@@ -12,7 +12,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from bot.adapters.tdx_client import TDXError, TDXNotConfiguredError
 from bot.adapters.thsr import THSRAdapter
-from bot.adapters.tra import TRAAdapter, split_window
+from bot.adapters.tra import TRAAdapter, split_window, tra_search_url
 from bot.db import Database
 from bot.fare_service import FareService
 from bot.models import (
@@ -34,6 +34,8 @@ TRA_SLOWEST_MIN = 30
 TRA_QUOTA_SHARE = 0.5
 # (乘車日前幾天起, 間隔倍數)：越接近乘車日查得越密
 TRA_TIERS = ((1, 1), (7, 4), (math.inf, 12))
+# Discord 嵌入訊息內文上限為 4096 字，留一點餘裕；超過就分成多則
+ALERT_PAGE_CHARS = 3800
 
 
 def build_booking_view(url: str, label: str = "前往官方訂票／查餘位") -> discord.ui.View:
@@ -41,6 +43,19 @@ def build_booking_view(url: str, label: str = "前往官方訂票／查餘位") 
     if url:
         view.add_item(discord.ui.Button(label=label, url=url, style=discord.ButtonStyle.link))
     return view
+
+
+def paginate_lines(lines: list[str], limit: int = ALERT_PAGE_CHARS) -> list[str]:
+    """把多行文字分頁，每頁不超過 limit 字，且不會把一行切成兩半。"""
+    pages: list[str] = []
+    page = ""
+    for line in lines:
+        if page and len(page) + 1 + len(line) > limit:
+            pages.append(page)
+            page = ""
+        page = f"{page}\n{line}" if page else line
+    pages.append(page)
+    return pages
 
 
 class WatchScheduler:
@@ -313,6 +328,18 @@ class WatchScheduler:
         await self.db.upsert_snapshots(key, offers)
         return offers
 
+    @staticmethod
+    async def _send_pages(
+        target: discord.abc.Messageable,
+        embeds: list[discord.Embed],
+        view: discord.ui.View,
+        content: str | None = None,
+    ) -> None:
+        """依序送出每一頁：只有第一則提及使用者，只有最後一則附訂票按鈕。"""
+        for i, embed in enumerate(embeds):
+            extra = {"view": view} if i == len(embeds) - 1 else {}
+            await target.send(content=content if i == 0 else None, embed=embed, **extra)
+
     async def _send_watch_alert(
         self,
         watch: WatchRecord,
@@ -339,36 +366,62 @@ class WatchScheduler:
         adult_fares = await self.fare_service.cached_adult_fares(
             watch.rail, watch.origin_id, watch.dest_id, watch.cabin_class
         )
+        # 依「原狀態 → 新狀態」分組，標題只寫一次，才放得下所有車次
+        groups: dict[tuple[SeatStatus | None, SeatStatus], list[TrainOffer]] = {}
+        for offer, old_st, new_st in items:
+            groups.setdefault((old_st, new_st), []).append(offer)
         lines: list[str] = []
-        for offer, old_st, new_st in items[:10]:
-            old_txt = old_st.label if old_st else "首次檢查"
-            time_txt = f"{offer.dep_time} → {offer.arr_time}" if offer.dep_time else "時刻請見官網"
-            lines.append(
-                f"{new_st.emoji} **{offer.train_no} 次**｜{time_txt}\n"
-                f"　狀態：`{old_txt}` → **`{new_st.label}`**"
+        for (old_st, new_st), offers in sorted(groups.items(), key=lambda g: -g[0][1].rank):
+            old_txt = f"原本{old_st.label}" if old_st else "首次檢查"
+            if lines:
+                lines.append("")
+            lines.append(f"{new_st.emoji} **{new_st.label}**｜{len(offers)} 班（{old_txt}）")
+            for offer in offers:
+                time_txt = f"{offer.dep_time} → {offer.arr_time}" if offer.dep_time else "時刻請見官網"
+                # 高鐵只有一種車，不必每行重複車種
+                type_txt = f" {offer.train_type_name}" if watch.rail is Rail.TRA else ""
+                line = f"**{offer.train_no} 次**{type_txt}｜{time_txt}"
+                price = self.fare_service.price_train(offer, adult_fares)
+                if price and price.student_price is not None:
+                    line += f"｜大學生 {price.student_label} **${price.student_price:,}**"
+                lines.append(line)
+
+        if watch.rail is Rail.TRA:
+            url = tra_search_url(
+                watch.origin_id,
+                origin_name,
+                watch.dest_id,
+                dest_name,
+                watch.travel_date,
+                watch.time_start,
+                watch.time_end,
             )
-            price = self.fare_service.price_train(offer, adult_fares)
-            if price and price.student_price is not None:
-                lines[-1] += (
-                    f"\n　大學生 {price.student_label}：**NT$ {price.student_price:,}**"
-                    f"（全票 {price.full:,}）"
+            link_text = "開啟台鐵官網，查看這些車次並訂票"
+        else:
+            url = items[0][0].booking_url
+            link_text = f"開啟{watch.rail.label}官方訂票頁"
+
+        pages = paginate_lines(lines)
+        embeds: list[discord.Embed] = []
+        for no, page in enumerate(pages, 1):
+            suffix = f"（{no}/{len(pages)}）" if len(pages) > 1 else ""
+            embeds.append(
+                discord.Embed(
+                    title=f"🚄 {watch.rail.label}餘位提醒｜{origin_name} → {dest_name}{suffix}",
+                    url=url or None,
+                    description=page,
+                    color=discord.Color.green(),
+                    timestamp=datetime.now(TAIPEI_TZ),
                 )
-        if len(items) > 10:
-            lines.append(f"…另有 {len(items) - 10} 班符合條件，請直接前往官網查看。")
-
-        embed = discord.Embed(
-            title=f"🚄 {watch.rail.label}餘位提醒｜{origin_name} → {dest_name}",
-            description="\n".join(lines),
-            color=discord.Color.green(),
-            timestamp=datetime.now(TAIPEI_TZ),
-        )
-        embed.add_field(name="乘車日期", value=watch.travel_date, inline=True)
-        embed.add_field(name="艙等", value=cabin_label, inline=True)
-        embed.add_field(name="預估總價", value=price_line, inline=False)
-        embed.set_footer(text=f"監控 ID #{watch.id}｜僅供狀態提醒，請至官方頁面完成購票")
-
-        url = items[0][0].booking_url
-        view = build_booking_view(url, f"開啟{watch.rail.label}官方訂票頁")
+            )
+        last = embeds[-1]
+        last.add_field(name="乘車日期", value=watch.travel_date, inline=True)
+        last.add_field(name="艙等", value=cabin_label, inline=True)
+        last.add_field(name="預估總價", value=price_line, inline=False)
+        if url:
+            last.add_field(name="訂票網站", value=f"[{link_text}]({url})", inline=False)
+        last.set_footer(text=f"監控 ID #{watch.id}｜僅供狀態提醒，請至官方頁面完成購票")
+        view = build_booking_view(url, link_text)
 
         user_row = await self.db.get_user(watch.discord_id)
         if watch.target_channel:
@@ -396,7 +449,7 @@ class WatchScheduler:
                     ch = None
             if isinstance(ch, discord.abc.Messageable):
                 try:
-                    await ch.send(content=f"<@{watch.discord_id}>", embed=embed, view=view)
+                    await self._send_pages(ch, embeds, view, content=f"<@{watch.discord_id}>")
                     delivered = True
                 except discord.HTTPException as exc:
                     log.warning("頻道通知失敗 (ch=%s): %s", target_channel_id, exc)
@@ -404,7 +457,7 @@ class WatchScheduler:
         if not delivered:
             try:
                 user = self.bot.get_user(watch.discord_id) or await self.bot.fetch_user(watch.discord_id)
-                await user.send(embed=embed, view=view)
+                await self._send_pages(user, embeds, view)
                 delivered = True
             except discord.HTTPException as exc:
                 log.warning("DM 通知失敗 (user=%s): %s", watch.discord_id, exc)
