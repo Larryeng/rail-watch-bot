@@ -58,8 +58,8 @@ def is_improved(old_status: SeatStatus | None, new_status: SeatStatus) -> bool:
     return new_status.rank > old_status.rank
 
 
-def map_thsr_seat_code(raw: str | None) -> SeatStatus:
-    """將 TDX 高鐵剩餘座位代碼轉為統一 SeatStatus。
+def map_seat_code(raw: str | None) -> SeatStatus:
+    """將 TDX 剩餘座位代碼（高鐵與台鐵共用）轉為統一 SeatStatus。
 
     TDX 常見代碼：
     - O: 尚有座位
@@ -104,7 +104,7 @@ TICKET_TYPE_LABELS: dict[int, str] = {
 TRA_TRAIN_TYPE_LABELS: dict[str, str] = {
     "1": "太魯閣",
     "2": "普悠瑪",
-    "3": "自強(3000)/自強",
+    "3": "自強",
     "4": "莒光",
     "5": "復興",
     "6": "區間",

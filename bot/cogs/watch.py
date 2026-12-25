@@ -6,7 +6,7 @@ from discord.ext import commands
 
 from bot.adapters.tdx_client import TDXError
 from bot.adapters.thsr import THSR_BOOKING_URL
-from bot.adapters.tra import TRA_QUERY_URL
+from bot.adapters.tra import TRA_BOOKING_URL
 from bot.cogs.common import (
     CABIN_CHOICES,
     RAIL_CHOICES,
@@ -133,8 +133,8 @@ class WatchCog(commands.GroupCog, group_name="watch", description="管理個人�
         tip = ""
         if rail_enum is Rail.TRA:
             tip = (
-                "\n> ⚠️ 台鐵目前無公開即時餘票 API；預設 `link_only` 模式將提供"
-                "時刻、票價與台鐵官方查詢連結（可用 `/watch check` 查看）。"
+                "\n> ℹ️ 台鐵對號車餘位會自動檢查：乘車日前一天起每 "
+                f"{self.bot.settings.tra_interval_min} 分鐘一次，越早的日期間隔越長。"
             )
         else:
             tip = (
@@ -142,6 +142,8 @@ class WatchCog(commands.GroupCog, group_name="watch", description="管理個人�
                 f"{self.bot.settings.thsr_today_interval_min} 分鐘檢查一次；"
                 "未來日期配合官方於 10:05 / 16:05 / 22:05 檢查。"
             )
+
+        self.bot.watch_scheduler.check_new_watch(await self.bot.db.get_watch(watch_id))
 
         embed = discord.Embed(
             title=f"✅ 已建立監控 #{watch_id}",
@@ -255,9 +257,7 @@ class WatchCog(commands.GroupCog, group_name="watch", description="管理個人�
             return
 
         try:
-            offers = await self.bot.watch_scheduler.check_group(
-                w.group_key, [w], notify=False
-            )
+            offers = await self.bot.watch_scheduler.check_watch(w)
         except TDXError as exc:
             await interaction.followup.send(f"查詢失敗：{exc}", ephemeral=True)
             return
@@ -287,9 +287,9 @@ class WatchCog(commands.GroupCog, group_name="watch", description="管理個人�
         if len(matched) > 15:
             embed.set_footer(text=f"共 {len(matched)} 班符合，僅顯示前 15 班。")
         elif w.rail is Rail.TRA:
-            embed.set_footer(text="台鐵目前為 link_only 模式，餘位請點擊下方按鈕至官網確認。")
+            embed.set_footer(text="僅列對號車；區間車免訂位，不在餘位資料內。")
 
-        url = THSR_BOOKING_URL if w.rail is Rail.THSR else TRA_QUERY_URL
+        url = THSR_BOOKING_URL if w.rail is Rail.THSR else TRA_BOOKING_URL
         view = build_booking_view(url, f"開啟{w.rail.label}官方查詢／訂票頁")
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 

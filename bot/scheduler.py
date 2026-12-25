@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import logging
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 import discord
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -53,6 +54,8 @@ class WatchScheduler:
         self.tra = tra
         self.fare_service = fare_service
         self.scheduler = AsyncIOScheduler(timezone=TAIPEI_TZ)
+        self._last_check: dict[WatchGroupKey, datetime] = {}
+        self._background: set[asyncio.Task] = set()
 
     def start(self) -> None:
         # 高鐵當日 (D)：配合官方每 10 分鐘更新一次
@@ -73,6 +76,16 @@ class WatchScheduler:
             max_instances=1,
             coalesce=True,
         )
+        # 台鐵：TDX 即時向臺鐵查詢，依乘車日遠近決定每組是否輪到（見 tra_interval）
+        self.scheduler.add_job(
+            self.poll_tra,
+            IntervalTrigger(minutes=self.settings.tra_interval_min, timezone=TAIPEI_TZ),
+            id="tra",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            next_run_time=datetime.now(TAIPEI_TZ) + timedelta(seconds=20),  # 等 Discord 先上線
+        )
         # 每日維護：標記過期監控 + 更新過期車站清單
         self.scheduler.add_job(
             self.daily_maintenance,
@@ -83,8 +96,10 @@ class WatchScheduler:
         )
         self.scheduler.start()
         log.info(
-            "排程器已啟動：高鐵當日每 %d 分鐘；高鐵未來每日 10:05/16:05/22:05；每日維護 00:05",
+            "排程器已啟動：高鐵當日每 %d 分鐘；高鐵未來每日 10:05/16:05/22:05；"
+            "台鐵近兩日每 %d 分鐘；每日維護 00:05",
             self.settings.thsr_today_interval_min,
+            self.settings.tra_interval_min,
         )
 
     def shutdown(self) -> None:
@@ -116,31 +131,85 @@ class WatchScheduler:
         )
         if not groups:
             return
-        log.info("開始檢查高鐵去重群組（共 %d 組）", len(groups))
+        await self._check_groups(groups)
+
+    def tra_interval(self, travel_date: str) -> timedelta:
+        """越接近乘車日查得越密，把每月 TDX 額度留給快出發的車。"""
+        days = (date.fromisoformat(travel_date) - datetime.now(TAIPEI_TZ).date()).days
+        factor = 1 if days <= 1 else 4 if days <= 7 else 12
+        return timedelta(minutes=self.settings.tra_interval_min * factor)
+
+    async def poll_tra(self) -> None:
+        now = datetime.now(TAIPEI_TZ)
+        await self.db.expire_past_watches(now.strftime("%Y-%m-%d"))
+        groups = await self.db.get_active_groups(Rail.TRA)
+        slack = timedelta(minutes=1)  # 容許排程觸發的些微誤差
+        due = {
+            key: watchers
+            for key, watchers in groups.items()
+            if key not in self._last_check
+            or now - self._last_check[key] >= self.tra_interval(key.travel_date) - slack
+        }
+        if not due:
+            return
+        used = await self.db.get_monthly_tdx_calls()
+        if used >= self.settings.tdx_monthly_calls:
+            log.warning("本月 TDX 呼叫已達 %d 次上限，暫停台鐵自動查詢", used)
+            return
+        await self._check_groups(due)
+
+    async def _check_groups(self, groups: dict[WatchGroupKey, list[WatchRecord]]) -> None:
+        log.info("開始檢查 %d 個去重群組", len(groups))
         for key, watchers in groups.items():
+            self._last_check[key] = datetime.now(TAIPEI_TZ)
             try:
-                await self.check_group(key, watchers, notify=True)
+                await self.check_group(key, watchers, notify_to=watchers)
             except TDXNotConfiguredError:
-                log.warning("尚未設定 TDX 金鑰，略過高鐵排程查詢")
+                log.warning("尚未設定 TDX 金鑰，略過排程查詢")
                 return
-            except Exception as exc:
-                log.exception("檢查高鐵群組 %s 失敗：%s", key, exc)
+            except TDXError as exc:
+                log.warning("查詢 %s 失敗：%s", key, exc)
+            except Exception:
+                log.exception("檢查群組 %s 時發生錯誤", key)
+
+    def check_new_watch(self, watch: WatchRecord) -> None:
+        """新增監控後立刻在背景查第一次，不必等下一輪排程。"""
+
+        async def run() -> None:
+            groups = await self.db.get_active_groups(watch.rail)
+            if watch.group_key in groups:
+                await self._check_groups({watch.group_key: groups[watch.group_key]})
+
+        task = asyncio.create_task(run(), name=f"first-check-{watch.id}")
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def check_watch(self, watch: WatchRecord) -> list[TrainOffer]:
+        """手動即時檢查：結果直接回給操作者，同路線的其他人若有座位變化仍會收到通知。"""
+        groups = await self.db.get_active_groups(watch.rail)
+        others = [w for w in groups.get(watch.group_key, []) if w.id != watch.id]
+        return await self.check_group(watch.group_key, [watch], notify_to=others)
 
     async def check_group(
         self,
         key: WatchGroupKey,
         watchers: list[WatchRecord],
         *,
-        notify: bool = True,
+        notify_to: list[WatchRecord],
     ) -> list[TrainOffer]:
-        """查詢單一去重群組；若 notify=True 則針對狀態變好的車次推播給訂閱者。"""
+        """查詢單一去重群組、更新快照，並把狀態變好的車次推播給 notify_to。"""
         if key.rail is Rail.THSR:
             offers = await self.thsr.fetch_seat_offers(
                 key.origin_id, key.dest_id, key.travel_date
             )
         else:
+            start = min(w.time_start for w in watchers)
+            end = max(w.time_end for w in watchers)
+            now = datetime.now(TAIPEI_TZ)
+            if key.travel_date == now.strftime("%Y-%m-%d"):
+                start = max(start, now.strftime("%H:%M"))  # 已開走的車不必再查
             offers = await self.tra.fetch_seat_offers(
-                key.origin_id, key.dest_id, key.travel_date
+                key.origin_id, key.dest_id, key.travel_date, start, end
             )
 
         if not offers:
@@ -155,25 +224,24 @@ class WatchScheduler:
                 (SeatStatus(snap["std_status"]), SeatStatus(snap["biz_status"])) if snap else None
             )
 
-        if notify and key.rail is Rail.THSR:
-            for watch in watchers:
-                improved_items: list[tuple[TrainOffer, SeatStatus | None, SeatStatus]] = []
-                for offer in offers:
-                    if not watch.matches_offer(offer):
-                        continue
-                    prev_pair = prev_map.get(offer.train_no)
-                    old_status = (
-                        prev_pair[1] if (prev_pair and watch.cabin_class == 2) else (prev_pair[0] if prev_pair else None)
-                    )
-                    new_status = offer.status_for_cabin(watch.cabin_class)
-                    if not is_improved(old_status, new_status):
-                        continue
-                    if not await self.db.can_notify(watch.id, offer.train_no, watch.cooldown_sec):
-                        continue
-                    improved_items.append((offer, old_status, new_status))
+        for watch in notify_to:
+            improved_items: list[tuple[TrainOffer, SeatStatus | None, SeatStatus]] = []
+            for offer in offers:
+                if not watch.matches_offer(offer):
+                    continue
+                prev_pair = prev_map.get(offer.train_no)
+                old_status = (
+                    prev_pair[1] if (prev_pair and watch.cabin_class == 2) else (prev_pair[0] if prev_pair else None)
+                )
+                new_status = offer.status_for_cabin(watch.cabin_class)
+                if not is_improved(old_status, new_status):
+                    continue
+                if not await self.db.can_notify(watch.id, offer.train_no, watch.cooldown_sec):
+                    continue
+                improved_items.append((offer, old_status, new_status))
 
-                if improved_items:
-                    await self._send_watch_alert(watch, improved_items)
+            if improved_items:
+                await self._send_watch_alert(watch, improved_items)
 
         # 全部比對通知後再寫入新快照
         await self.db.upsert_snapshots(key, offers)
@@ -195,7 +263,10 @@ class WatchScheduler:
                 watch.rail, watch.origin_id, watch.dest_id, watch.ticket_mix, watch.cabin_class
             )
             if summaries:
-                price_line = f"約 **NT$ {summaries[0].total_price:,}**（{watch.ticket_mix.format_zh()}）"
+                # 台鐵各車種票價不同，優先用通知裡第一班車的車種
+                train_type = items[0][0].train_type_name
+                fare = next((f for f in summaries if f.train_type_label == train_type), summaries[0])
+                price_line = f"約 **NT$ {fare.total_price:,}**（{watch.ticket_mix.format_zh()}）"
         except TDXError:
             pass
 

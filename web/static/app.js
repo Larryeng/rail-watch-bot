@@ -160,6 +160,7 @@ async function boot() {
   StationPicker.init();
   startClock();
   $("mwDate").value = taipeiDate(1); // 預設日期設為明天
+  DateTimePicker.init();
 
   try {
     const resp = await window.__boot;
@@ -210,7 +211,7 @@ function applyDashboard(data) {
   state.data = data;
   state.dataAt = Date.now();
   renderOverview(data.overview);
-  renderIfChanged("snapshots", data.snapshots, renderSnapshots);
+  renderIfChanged("board", data.board, renderBoard);
   renderIfChanged("notifications", data.notifications, renderNotifications);
   renderIfChanged("users", data.users, renderUsers);
   renderWatches();
@@ -329,7 +330,9 @@ function renderOverview(ov) {
   $("kpiDedupGroups").textContent = ov.stats.dedup_groups;
   $("kpiTdxCalls").textContent = ov.stats.tdx_calls_this_month;
   $("kpiTdxMeta").textContent = ov.config.tdx_configured
-    ? `限流 ${ov.config.tdx_max_req_per_min} 次／分 · 快取 ${ov.stats.cached_fares} 筆`
+    ? ov.stats.tdx_calls_this_month >= ov.config.tdx_monthly_calls
+      ? "已達每月上限，台鐵暫停自動查詢"
+      : `每月上限 ${ov.config.tdx_monthly_calls.toLocaleString()} 次`
     : "尚未設定 TDX 金鑰";
   $("kpiUsers").textContent = ov.stats.users;
   $("kpiBotMeta").textContent = ov.bot.online
@@ -354,24 +357,65 @@ function renderOverview(ov) {
   renderIfChanged("system", { config: ov.config, bot: ov.bot.online, user: ov.bot.user }, () => renderSystemInfo(ov));
 }
 
-function renderSnapshots(snaps) {
-  $("snapshotList").innerHTML = snaps.length
-    ? snaps
-        .map(
-          (s) => `
-      <div class="data-item">
+/** 分鐘數轉成「每 15 分鐘」「每 3 小時」。 */
+function every(minutes) {
+  return minutes % 60 === 0 ? `每 ${minutes / 60} 小時` : `每 ${minutes} 分鐘`;
+}
+
+function traSchedule(base) {
+  return `兩天內${every(base)}／一週內${every(base * 4)}／更早${every(base * 12)}`;
+}
+
+/* ── 首頁餘位看板：台鐵、高鐵各一塊，依監控的路線分組 ── */
+function renderBoard(board) {
+  for (const [rail, name] of [["TRA", "台鐵"], ["THSR", "高鐵"]]) {
+    const watches = board.filter((w) => w.rail === rail);
+    const open = watches.reduce((sum, w) => sum + openTrains(w).length, 0);
+    $(`boardMeta${rail}`).textContent = watches.length ? `${watches.length} 條路線 · ${open} 班有位` : "";
+    $(`board${rail}`).innerHTML = watches.length
+      ? watches.map(boardGroup).join("")
+      : `<div class="empty-state">還沒有監控${name}，按右上角「＋ 新增監控」開始</div>`;
+  }
+}
+
+function openTrains(w) {
+  return w.trains.filter((t) => t.status === "AVAILABLE" || t.status === "LIMITED");
+}
+
+function boardGroup(w) {
+  const open = openTrains(w).length;
+  const summary = !w.checked_at
+    ? "正在查詢第一次餘位"
+    : !w.trains.length
+    ? "這個時段沒有符合的對號車"
+    : open
+    ? `${open} 班有位，共 ${w.trains.length} 班`
+    : `${w.trains.length} 班全部售完`;
+  const trains = w.trains
+    .map(
+      (t) => `
+        <li class="train-row">
+          <span class="train-time">${escapeHtml(t.dep || "--:--")}<i>→</i>${escapeHtml(t.arr || "--:--")}</span>
+          <span class="train-name">${escapeHtml(t.type)} ${escapeHtml(t.no)}</span>
+          <span class="pill-status st-${escapeHtml(t.status)}">${STATUS_ZH[t.status] || escapeHtml(t.status)}</span>
+        </li>`
+    )
+    .join("");
+  return `
+    <section class="board-group">
+      <div class="board-head">
         <div>
-          <div class="data-title">
-            <span class="rail-tag rail-${escapeHtml(s.rail)}">${s.rail === "THSR" ? "高鐵" : "台鐵"}</span>
-            ${escapeHtml(s.train_no)} 次 · ${escapeHtml(s.origin_name)} → ${escapeHtml(s.dest_name)}
-          </div>
-          <div class="data-sub">${escapeHtml(s.travel_date)} · 檢查於 ${escapeHtml(s.checked_at.replace("T", " ").slice(5, 16))}</div>
+          <div class="board-route">${escapeHtml(w.origin_name)} → ${escapeHtml(w.dest_name)}</div>
+          <div class="data-sub">${escapeHtml(DateTimePicker.formatDate(w.travel_date))} ${escapeHtml(w.time_start)}–${escapeHtml(w.time_end)}</div>
         </div>
-        <span class="pill-status st-${escapeHtml(s.std_status)}">${STATUS_ZH[s.std_status] || escapeHtml(s.std_status)}</span>
-      </div>`
-        )
-        .join("")
-    : `<div class="empty-state">尚未有餘位快照，新增高鐵監控後會自動產生</div>`;
+        <a class="btn-liquid sm" href="${escapeHtml(w.booking_url)}" target="_blank" rel="noopener">去訂票 ↗</a>
+      </div>
+      <div class="board-summary${open ? " has-open" : ""}">
+        <span>${summary}</span>
+        ${w.checked_at ? `<span class="muted">${escapeHtml(w.checked_at.slice(11, 16))} 更新</span>` : ""}
+      </div>
+      ${trains ? `<ul class="train-list">${trains}</ul>` : ""}
+    </section>`;
 }
 
 function renderNotifications(notifs) {
@@ -400,7 +444,7 @@ function renderSystemInfo(ov) {
     ["TDX API 狀態", ov.config.tdx_configured ? "已設定" : "未設定"],
     ["高鐵當日檢查週期", `每 ${ov.config.thsr_today_interval_min} 分鐘`],
     ["高鐵未來檢查時間", "每日 10:05 / 16:05 / 22:05"],
-    ["台鐵餘位模式", ov.config.tra_mode],
+    ["台鐵檢查週期", traSchedule(ov.config.tra_interval_min)],
     ["預設通知頻道 ID", ov.config.default_notify_channel_id || "未設定（走 DM）"],
     ["Discord Bot", ov.bot.online ? `在線 (${ov.bot.user})` : ov.bot.enabled ? "連線中" : "未啟用"],
   ]
@@ -467,6 +511,16 @@ function renderWatchCards(rows) {
     </article>`
     )
     .join("");
+}
+
+/** 新監控建立後後端會立刻查一次，這裡等結果出來再更新畫面（最多約 30 秒）。 */
+async function waitForFirstCheck(watchId) {
+  for (let i = 0; i < 6; i++) {
+    const entry = state.data?.board.find((w) => w.watch_id === watchId);
+    if (!entry || entry.checked_at) return;
+    await new Promise((done) => setTimeout(done, 5000));
+    await refreshDashboard();
+  }
 }
 
 /** 視窗開啟時鎖住背景捲動並暫停背景動畫。 */
@@ -669,7 +723,7 @@ function bindEvents() {
       $("mwHint").textContent =
         state.mw.rail === "THSR"
           ? "高鐵將配合 TDX 官方週期自動檢查，狀態變好立即通知。"
-          : "台鐵目前為合規 link_only 模式，提供時刻、票價與官方查詢連結。";
+          : "台鐵對號車會自動檢查餘位，越接近乘車日查得越密，有位立即通知。";
       renderStationFields();
     });
   });
@@ -703,6 +757,7 @@ function bindEvents() {
       toggleModal("addWatchModal", false);
       showToast(`已建立監控 #${res.id}`);
       await refreshDashboard();
+      waitForFirstCheck(res.id);
     } catch (err) {
       showToast(err.message, true);
     }

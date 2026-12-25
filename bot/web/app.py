@@ -18,11 +18,11 @@ from starlette.types import Scope
 
 from bot.adapters.tdx_client import TDXClient, TDXError
 from bot.adapters.thsr import THSR_BOOKING_URL
-from bot.adapters.tra import TRA_QUERY_URL
+from bot.adapters.tra import TRA_BOOKING_URL
 from bot.cogs.common import parse_csv_tokens, validate_date, validate_time_window
 from bot.db import Database
 from bot.fare_service import FareService
-from bot.models import Rail, TicketMix
+from bot.models import Rail, SeatStatus, TicketMix, TrainOffer, WatchGroupKey
 from bot.scheduler import WatchScheduler
 from bot.station_groups import build_catalog
 from config import BASE_DIR, TAIPEI_TZ, Settings
@@ -41,6 +41,8 @@ for _ext, _type in (
     (".woff2", "font/woff2"),
 ):
     mimetypes.add_type(_type, _ext)
+
+OPEN_STATUSES = (SeatStatus.AVAILABLE, SeatStatus.LIMITED)
 
 CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
 CACHE_SHORT = "public, max-age=3600"
@@ -212,7 +214,8 @@ def create_web_app(
                 "tdx_configured": tdx.is_configured,
                 "tdx_max_req_per_min": settings.tdx_max_req_per_min,
                 "thsr_today_interval_min": settings.thsr_today_interval_min,
-                "tra_mode": settings.tra_mode,
+                "tra_interval_min": settings.tra_interval_min,
+                "tdx_monthly_calls": settings.tdx_monthly_calls,
                 "auth_required": _auth_required(),
                 "default_notify_channel_id": (
                     str(settings.default_notify_channel_id)
@@ -222,7 +225,7 @@ def create_web_app(
             },
             "urls": {
                 "thsr": THSR_BOOKING_URL,
-                "tra": TRA_QUERY_URL,
+                "tra": TRA_BOOKING_URL,
             },
             "server_time": datetime.now(TAIPEI_TZ).isoformat(timespec="seconds"),
         }
@@ -240,7 +243,7 @@ def create_web_app(
         rows = await db.list_all_watches(rail=rail, status=status_filter, discord_id=uid)
         for r in rows:
             r["discord_id"] = str(r["discord_id"])
-            r["booking_url"] = THSR_BOOKING_URL if r["rail"] == "THSR" else TRA_QUERY_URL
+            r["booking_url"] = THSR_BOOKING_URL if r["rail"] == "THSR" else TRA_BOOKING_URL
         return rows
 
     async def _notifications(limit: int) -> list[dict[str, Any]]:
@@ -250,13 +253,73 @@ def create_web_app(
                 r["discord_id"] = str(r["discord_id"])
         return rows
 
+    async def _board(watches: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """首頁看板：每筆啟用中的監控，列出符合條件的車次與最近一次查到的餘位。"""
+        names = {w["id"]: (w["origin_name"], w["dest_name"]) for w in watches}
+        now = datetime.now(TAIPEI_TZ)
+        today, clock = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
+        cache: dict[WatchGroupKey, dict[str, dict]] = {}
+        board: list[dict[str, Any]] = []
+        for w in await db.list_active_watches():
+            key = w.group_key
+            if key not in cache:
+                cache[key] = await db.get_group_snapshots(key)
+            trains: list[tuple[bool, str, TrainOffer]] = []
+            checked_at = ""
+            for no, snap in cache[key].items():
+                offer = TrainOffer(
+                    rail=w.rail,
+                    origin_id=w.origin_id,
+                    dest_id=w.dest_id,
+                    travel_date=w.travel_date,
+                    train_no=no,
+                    train_type_name=snap["train_type_name"],
+                    dep_time=snap["dep_time"],
+                    arr_time=snap["arr_time"],
+                    std_status=SeatStatus(snap["std_status"]),
+                    biz_status=SeatStatus(snap["biz_status"]),
+                )
+                checked_at = max(checked_at, snap["checked_at"])
+                departed = w.travel_date == today and offer.dep_time and offer.dep_time < clock
+                if w.matches_offer(offer) and not departed:
+                    sold_out = offer.status_for_cabin(w.cabin_class) not in OPEN_STATUSES
+                    trains.append((sold_out, offer.dep_time, offer))
+            # 有座位的排前面，其次依出發時間
+            trains.sort(key=lambda t: t[:2])
+            origin_name, dest_name = names.get(w.id, (w.origin_id, w.dest_id))
+            board.append(
+                {
+                    "watch_id": w.id,
+                    "rail": w.rail.value,
+                    "origin_name": origin_name,
+                    "dest_name": dest_name,
+                    "travel_date": w.travel_date,
+                    "time_start": w.time_start,
+                    "time_end": w.time_end,
+                    "booking_url": THSR_BOOKING_URL if w.rail is Rail.THSR else TRA_BOOKING_URL,
+                    "checked_at": checked_at,
+                    "trains": [
+                        {
+                            "no": o.train_no,
+                            "type": o.train_type_name,
+                            "dep": o.dep_time,
+                            "arr": o.arr_time,
+                            "status": o.status_for_cabin(w.cabin_class).value,
+                        }
+                        for _, _, o in trains
+                    ],
+                }
+            )
+        return board
+
     async def _dashboard() -> dict[str, Any]:
+        watches = await _watches()
         return {
             "overview": await _overview(),
-            "snapshots": await db.list_recent_snapshots(limit=24),
+            "board": await _board(watches),
             "notifications": await _notifications(20),
             "users": await _users(),
-            "watches": await _watches(),
+            "watches": watches,
         }
 
     @app.get("/api/bootstrap")
@@ -366,6 +429,7 @@ def create_web_app(
             target_channel=None,
             cooldown_sec=settings.default_cooldown_sec,
         )
+        watch_scheduler.check_new_watch(await db.get_watch(wid))
         return {"id": wid, "ok": True}
 
     @app.post("/api/watches/{watch_id}/toggle", dependencies=[Depends(require_auth)])
@@ -393,7 +457,7 @@ def create_web_app(
         if not w:
             raise HTTPException(status_code=404, detail="找不到此監控任務。")
         try:
-            offers = await watch_scheduler.check_group(w.group_key, [w], notify=False)
+            offers = await watch_scheduler.check_watch(w)
         except TDXError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         matched = [o for o in offers if w.matches_offer(o)]
@@ -401,7 +465,7 @@ def create_web_app(
             "watch_id": watch_id,
             "rail": w.rail.value,
             "travel_date": w.travel_date,
-            "booking_url": THSR_BOOKING_URL if w.rail is Rail.THSR else TRA_QUERY_URL,
+            "booking_url": THSR_BOOKING_URL if w.rail is Rail.THSR else TRA_BOOKING_URL,
             "offers": [
                 {
                     "train_no": o.train_no,

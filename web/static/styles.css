@@ -610,6 +610,51 @@ body { overflow-x: hidden; }
   font-size: 13.5px;
 }
 
+/* ── 首頁餘位看板 ── */
+.board {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  max-height: 560px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.board-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.board-route { font-size: 18px; font-weight: 600; }
+.board-summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px 0 4px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.board-summary.has-open > span:first-child { color: #6ee7b7; font-weight: 600; }
+.train-list { list-style: none; }
+.train-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.train-time { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.train-time i { margin: 0 5px; font-style: normal; font-weight: 400; color: var(--text-secondary); }
+.train-name {
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ── 狀態標籤 ── */
 .pill-status {
   padding: 4px 10px;
@@ -739,6 +784,35 @@ body { overflow-x: hidden; }
 .glass-select option {
   background: #0f1219;
   color: #f8fafc;
+}
+/* 支援的瀏覽器（Chrome／Edge 135+）改用自訂選單外觀，其他瀏覽器維持原生選單 */
+@supports (appearance: base-select) {
+  .glass-select, .glass-select::picker(select) { appearance: base-select; }
+  .glass-select { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; }
+  .glass-select::picker-icon {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border: solid var(--text-secondary);
+    border-width: 0 1.6px 1.6px 0;
+    transform: translateY(-2px) rotate(45deg);
+  }
+  .glass-select::picker(select) {
+    margin-top: 8px;
+    padding: 6px;
+    background: linear-gradient(160deg, #23262f 0%, #14161d 100%);
+    border: 1px solid var(--glass-border-strong);
+    border-radius: var(--radius-md);
+    box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65);
+  }
+  .glass-select option {
+    padding: 9px 12px;
+    background: transparent;
+    border-radius: 9px;
+  }
+  .glass-select option::checkmark { display: none; }
+  .glass-select option:is(:hover, :focus-visible) { background: rgba(255, 255, 255, 0.1); outline: 0; }
+  .glass-select option:checked { background: rgba(var(--accent-tra), 0.3); font-weight: 600; }
 }
 .full { width: 100%; }
 
@@ -898,6 +972,207 @@ body { overflow-x: hidden; }
 }
 .station-btn.selected .st-code { color: rgba(255, 255, 255, 0.85); }
 .station-btn.other-end { border-style: dashed; border-color: rgba(255, 255, 255, 0.34); }
+
+/* ── 日期與時間欄位 ── */
+.pick-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+}
+.pick-field:hover { border-color: rgba(255, 255, 255, 0.3); }
+.pick-field[aria-expanded="true"] {
+  border-color: rgba(var(--accent-tra), 0.65);
+  box-shadow: 0 0 0 3px rgba(var(--accent-tra), 0.16);
+}
+.pf-value { font-size: 15px; line-height: 20px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pick-field svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: var(--text-secondary);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ── 日期與時間選單 ── */
+.pop {
+  position: fixed;
+  inset: auto;
+  width: 324px;
+  margin: 0;
+  padding: 16px;
+  color: var(--text-primary);
+  font-family: var(--font);
+  background: linear-gradient(160deg, #23262f 0%, #14161d 100%);
+  border: 1px solid var(--glass-border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.65);
+}
+.pop:popover-open { animation: popIn 0.16s ease-out; }
+@keyframes popIn {
+  from { opacity: 0; transform: translateY(-4px); }
+}
+.pop button { font-family: inherit; color: inherit; cursor: pointer; }
+.pop button:disabled { color: rgba(148, 163, 184, 0.34); cursor: default; }
+
+.cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.cal-head strong { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.cal-nav {
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  font-size: 22px;
+  line-height: 1;
+}
+.cal-nav:disabled { background: transparent; transform: none; }
+.cal-week, .cal-days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  justify-items: center;
+}
+.cal-week { font-size: 12px; color: var(--text-secondary); margin-bottom: 4px; }
+.cal-days { row-gap: 2px; min-height: 250px; align-content: start; }
+.cal-day {
+  width: 40px;
+  height: 40px;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.cal-day.today { border-color: rgba(255, 255, 255, 0.42); }
+
+.time-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.time-hint { margin-top: 2px; font-size: 12px; color: var(--text-secondary); }
+.time-value {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 26px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.time-seg {
+  padding: 4px 9px;
+  font-size: inherit;
+  font-weight: inherit;
+  font-variant-numeric: inherit;
+  line-height: 1.2;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid transparent;
+  border-radius: 10px;
+}
+.time-seg:hover { background: rgba(255, 255, 255, 0.12); }
+.time-seg.active { background: rgba(var(--accent-tra), 0.3); border-color: rgba(var(--accent-tra), 0.7); }
+
+/* 圓形時鐘：滑鼠／手指的位置由錶面換算，數字只負責顯示與鍵盤操作 */
+.dial {
+  position: relative;
+  width: 272px;
+  aspect-ratio: 1;
+  margin: 0 auto;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.dial-num {
+  position: absolute;
+  width: 38px;
+  height: 38px;
+  margin: -19px 0 0 -19px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.dial-num.inner { font-size: 13px; }
+.dial-num.inner:enabled:not(.selected) { color: rgba(226, 232, 240, 0.88); }
+.dial-num.selected:enabled { color: #fff; font-weight: 600; }
+.dial-hand {
+  position: absolute;
+  left: calc(50% - 1px);
+  bottom: 50%;
+  width: 2px;
+  background: rgb(var(--accent-tra));
+  transform-origin: 50% 100%;
+  transition: transform 0.22s var(--spring), height 0.22s var(--spring);
+}
+.dial.dragging .dial-hand { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .dial-hand { transition: none; }
+}
+/* 指針末端的圓與圓心的軸 */
+.dial-hand::before, .dial-hand::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  border-radius: 50%;
+}
+.dial-hand::before {
+  top: 0;
+  width: 38px;
+  height: 38px;
+  margin: -19px 0 0 -19px;
+  background: #3d6aa8;
+  border: 1px solid rgb(var(--accent-tra));
+}
+.dial-hand::after {
+  bottom: 0;
+  width: 8px;
+  height: 8px;
+  margin: 0 0 -4px -4px;
+  background: rgb(var(--accent-tra));
+}
+
+.cal-day:hover:enabled { background: rgba(var(--accent-tra), 0.2); }
+.cal-day.selected:enabled {
+  color: #fff;
+  font-weight: 600;
+  background: rgba(var(--accent-tra), 0.42);
+  border-color: rgb(var(--accent-tra));
+}
+
+.pop-foot {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+}
+.pop-action {
+  flex: 1;
+  padding: 9px 10px;
+  font-size: 14px;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: var(--radius-pill);
+}
+.pop-action:hover { background: rgba(255, 255, 255, 0.14); }
+.pop-action.active { border-color: rgba(var(--accent-tra), 0.7); background: rgba(var(--accent-tra), 0.2); }
+.pop button:focus-visible,
+.pick-field:focus-visible,
 .station-field:focus-visible,
 .station-btn:focus-visible,
 .group-chip:focus-visible,
@@ -1119,7 +1394,25 @@ body { overflow-x: hidden; }
   .mobile-dock { display: flex; }
   .app-shell { padding: 12px 14px 110px; }
   .top-bar { top: 10px; padding: 10px 14px; margin-bottom: 18px; }
-  .three-col, .two-col-tight { grid-template-columns: 1fr; }
+  .two-col-tight { grid-template-columns: 1fr; }
+  .three-col { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .three-col > :first-child { grid-column: 1 / -1; }
+
+  /* 日期與時間選單在手機上貼齊底部，格子放大方便點 */
+  .pop {
+    inset: auto 0 0;
+    width: 100%;
+    padding: 20px 18px max(20px, env(safe-area-inset-bottom));
+    border-width: 1px 0 0;
+    border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  }
+  .pop::backdrop { background: rgba(2, 3, 6, 0.6); }
+  .cal-day { width: 44px; height: 44px; }
+  .cal-days { min-height: 274px; }
+  .dial { width: min(312px, 100%); }
+  .dial-num { font-size: 17px; }
+  .dial-num.inner { font-size: 14px; }
+  .pop-action { padding: 12px 10px; }
   .station-pair { gap: 8px; }
   .station-field { padding: 10px 12px; }
   .station-field::after { right: 13px; }

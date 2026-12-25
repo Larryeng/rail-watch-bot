@@ -5,7 +5,7 @@ import time
 from typing import Any
 
 from bot.adapters.tdx_client import TDXClient
-from bot.models import FareRow, Rail, SeatStatus, Station, TrainOffer, map_thsr_seat_code
+from bot.models import FareRow, Rail, SeatStatus, Station, TrainOffer, map_seat_code
 
 log = logging.getLogger(__name__)
 
@@ -127,8 +127,8 @@ class THSRAdapter:
                 continue
 
             std_raw, biz_raw = self._extract_status_codes(item)
-            std_status = map_thsr_seat_code(std_raw)
-            biz_status = map_thsr_seat_code(biz_raw)
+            std_status = map_seat_code(std_raw)
+            biz_status = map_seat_code(biz_raw)
             dep, arr = timetable.get(train_no, ("", ""))
 
             offers.append(

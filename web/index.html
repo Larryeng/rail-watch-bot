@@ -16,6 +16,7 @@
     window.__boot = fetch("/api/bootstrap", { credentials: "same-origin" });
   </script>
   <script src="/static/station-picker.js?v=__ASSET_V__" defer></script>
+  <script src="/static/datetime-picker.js?v=__ASSET_V__" defer></script>
   <script src="/static/app.js?v=__ASSET_V__" defer></script>
 </head>
 <body>
@@ -129,22 +130,27 @@
         <div class="two-col">
           <div class="panel glass">
             <div class="panel-header">
-              <h3>最新餘位快照</h3>
-              <span class="badge-soft">高鐵 TDX</span>
+              <h3>台鐵餘位</h3>
+              <span id="boardMetaTRA" class="muted small"></span>
             </div>
-            <div id="snapshotList" class="data-list">
-              <div class="empty-state">尚未有快照紀錄</div>
-            </div>
+            <div id="boardTRA" class="board"></div>
           </div>
 
           <div class="panel glass">
             <div class="panel-header">
-              <h3>近期通知紀錄</h3>
-              <span class="badge-soft">Edge-Trigger</span>
+              <h3>高鐵餘位</h3>
+              <span id="boardMetaTHSR" class="muted small"></span>
             </div>
-            <div id="notificationList" class="data-list">
-              <div class="empty-state">尚未觸發任何通知</div>
-            </div>
+            <div id="boardTHSR" class="board"></div>
+          </div>
+        </div>
+
+        <div class="panel glass mt-20">
+          <div class="panel-header">
+            <h3>近期通知紀錄</h3>
+          </div>
+          <div id="notificationList" class="data-list">
+            <div class="empty-state">尚未觸發任何通知</div>
           </div>
         </div>
       </section>
@@ -304,7 +310,7 @@
             <div class="divider"></div>
             <div class="btn-row">
               <a id="thsrOfficialLink" href="https://irs.thsrc.com.tw/IMINT/" target="_blank" rel="noopener" class="btn-liquid">高鐵官方訂票 ↗</a>
-              <a id="traOfficialLink" href="https://tip.railway.gov.tw/tra-tip-web/tip/tip001/tip112/querybytime" target="_blank" rel="noopener" class="btn-liquid">台鐵官方查詢 ↗</a>
+              <a id="traOfficialLink" href="https://tip.railway.gov.tw/tra-tip-web/tip/tip001/tip121/query" target="_blank" rel="noopener" class="btn-liquid">台鐵官方訂票 ↗</a>
               <button id="logoutBtn" class="btn-liquid btn-danger hidden">登出面板</button>
             </div>
           </div>
@@ -365,16 +371,28 @@
 
         <div class="three-col">
           <div class="field">
-            <label>乘車日期</label>
-            <input id="mwDate" type="date" class="glass-input full" required />
+            <label for="mwDateBtn">乘車日期</label>
+            <button type="button" id="mwDateBtn" class="glass-input full pick-field" data-kind="date" data-for="mwDate" aria-haspopup="dialog" aria-expanded="false">
+              <span class="pf-value">—</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="3" /><path d="M3.5 10h17M8 2.8v4M16 2.8v4" /></svg>
+            </button>
+            <input id="mwDate" type="hidden" />
           </div>
           <div class="field">
-            <label>最早出發</label>
-            <input id="mwStart" type="time" class="glass-input full" value="07:00" required />
+            <label for="mwStartBtn">最早出發</label>
+            <button type="button" id="mwStartBtn" class="glass-input full pick-field" data-kind="time" data-for="mwStart" aria-haspopup="dialog" aria-expanded="false">
+              <span class="pf-value">—</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.8" /><path d="M12 7v5.2l3.4 2" /></svg>
+            </button>
+            <input id="mwStart" type="hidden" value="07:00" />
           </div>
           <div class="field">
-            <label>最晚出發</label>
-            <input id="mwEnd" type="time" class="glass-input full" value="22:00" required />
+            <label for="mwEndBtn">最晚出發</label>
+            <button type="button" id="mwEndBtn" class="glass-input full pick-field" data-kind="time" data-for="mwEnd" data-role="end" data-after="mwStart" aria-haspopup="dialog" aria-expanded="false">
+              <span class="pf-value">—</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.8" /><path d="M12 7v5.2l3.4 2" /></svg>
+            </button>
+            <input id="mwEnd" type="hidden" value="22:00" />
           </div>
         </div>
 
@@ -484,6 +502,42 @@
       <div id="pickerStations" class="picker-stations"></div>
     </div>
   </dialog>
+
+  <!-- 日期與時間選單 -->
+  <div id="datePopover" class="pop" popover role="dialog" aria-label="選擇乘車日期">
+    <div class="cal-head">
+      <button type="button" id="calPrev" class="icon-btn cal-nav" aria-label="上個月">‹</button>
+      <strong id="calTitle" aria-live="polite"></strong>
+      <button type="button" id="calNext" class="icon-btn cal-nav" aria-label="下個月">›</button>
+    </div>
+    <div class="cal-week" aria-hidden="true"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
+    <div id="calDays" class="cal-days"></div>
+    <div id="calQuick" class="pop-foot">
+      <button type="button" class="pop-action" data-offset="0">今天</button>
+      <button type="button" class="pop-action" data-offset="1">明天</button>
+    </div>
+  </div>
+  <div id="timePopover" class="pop" popover role="dialog" aria-labelledby="timeTitle">
+    <div class="time-head">
+      <div>
+        <div id="timeTitle"></div>
+        <div id="timeHint" class="time-hint"></div>
+      </div>
+      <div class="time-value">
+        <button type="button" id="segHour" class="time-seg" aria-label="選小時"></button>
+        <span aria-hidden="true">:</span>
+        <button type="button" id="segMinute" class="time-seg" aria-label="選分鐘"></button>
+      </div>
+    </div>
+    <div id="dial" class="dial">
+      <div id="dialHand" class="dial-hand" aria-hidden="true"></div>
+      <div id="dialNumbers"></div>
+    </div>
+    <div class="pop-foot">
+      <button type="button" id="timeAny" class="pop-action"></button>
+      <button type="button" id="timeDone" class="pop-action">完成</button>
+    </div>
+  </div>
 
   <!-- Toast 通知氣泡 -->
   <div id="toast" class="toast glass glass-strong hidden"></div>

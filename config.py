@@ -39,7 +39,8 @@ class Settings:
     fare_cache_ttl_days: int
     station_cache_ttl_days: int
     thsr_today_interval_min: int
-    tra_mode: str
+    tra_interval_min: int
+    tdx_monthly_calls: int
     default_max_watches: int
     default_cooldown_sec: int
     db_path: Path
@@ -73,11 +74,6 @@ def load_settings() -> Settings:
     if not db_path.is_absolute():
         db_path = BASE_DIR / db_path
 
-    tra_mode = os.getenv("TRA_MODE", "link_only").strip().lower()
-    if tra_mode not in {"link_only"}:
-        # 預設安全模式；若未來新增自訂合規來源可在此擴充
-        tra_mode = "link_only"
-
     return Settings(
         discord_token=os.getenv("DISCORD_TOKEN", "").strip(),
         discord_guild_id=_parse_optional_int(os.getenv("DISCORD_GUILD_ID", "")),
@@ -91,7 +87,8 @@ def load_settings() -> Settings:
         fare_cache_ttl_days=max(1, int(os.getenv("FARE_CACHE_TTL_DAYS", "30"))),
         station_cache_ttl_days=max(1, int(os.getenv("STATION_CACHE_TTL_DAYS", "7"))),
         thsr_today_interval_min=max(5, int(os.getenv("THSR_TODAY_INTERVAL_MIN", "12"))),
-        tra_mode=tra_mode,
+        tra_interval_min=max(10, int(os.getenv("TRA_INTERVAL_MIN", "15"))),
+        tdx_monthly_calls=max(1, int(os.getenv("TDX_MONTHLY_CALLS", "4500"))),
         default_max_watches=max(1, int(os.getenv("DEFAULT_MAX_WATCHES", "5"))),
         default_cooldown_sec=max(60, int(os.getenv("DEFAULT_COOLDOWN_SEC", "1800"))),
         db_path=db_path,

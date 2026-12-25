@@ -51,7 +51,7 @@ class RailRuntime:
             max_req_per_min=settings.tdx_max_req_per_min,
         )
         self.thsr = THSRAdapter(self.tdx)
-        self.tra = TRAAdapter(self.tdx, mode=settings.tra_mode)
+        self.tra = TRAAdapter(self.tdx)
         self.fare_service = FareService(
             db=self.db,
             tra=self.tra,

@@ -169,9 +169,18 @@ class TDXClient:
                 log.warning("TDX %s 回傳 %s，%.1f 秒後重試", path, resp.status_code, backoff)
                 await asyncio.sleep(backoff)
                 continue
-            raise TDXError(f"TDX API 錯誤 HTTP {resp.status_code} ({path}): {resp.text[:200]}")
+            raise TDXError(f"TDX API 錯誤 HTTP {resp.status_code}：{_error_message(resp)}")
 
         raise TDXError(f"TDX API 重試後仍失敗 ({path}): {last_err}")
+
+
+def _error_message(resp: httpx.Response) -> str:
+    """取出 TDX 回應裡的說明文字（例如「時間區段不可超過 8 小時」）。"""
+    try:
+        data = resp.json()
+        return str(data.get("Message") or data.get("message") or data)[:200]
+    except (ValueError, AttributeError):
+        return resp.text[:200]
 
 
 class _Unauthorized(Exception):

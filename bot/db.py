@@ -84,6 +84,9 @@ CREATE TABLE IF NOT EXISTS seat_snapshots (
     std_status       TEXT NOT NULL,
     biz_status       TEXT NOT NULL,
     checked_at       TEXT NOT NULL,
+    dep_time         TEXT NOT NULL DEFAULT '',
+    arr_time         TEXT NOT NULL DEFAULT '',
+    train_type_name  TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (rail, origin_id, dest_id, travel_date, train_no)
 );
 
@@ -136,7 +139,18 @@ class Database:
         await self._conn.execute("PRAGMA synchronous=NORMAL;")
         await self._conn.execute("PRAGMA foreign_keys=ON;")
         await self._conn.executescript(SCHEMA_SQL)
+        await self._migrate()
         await self._conn.commit()
+
+    async def _migrate(self) -> None:
+        """替舊資料庫補上後來新增的欄位。"""
+        async with self.conn.execute("PRAGMA table_info(seat_snapshots)") as cur:
+            existing = {r["name"] for r in await cur.fetchall()}
+        for col in ("dep_time", "arr_time", "train_type_name"):
+            if col not in existing:
+                await self.conn.execute(
+                    f"ALTER TABLE seat_snapshots ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"
+                )
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -442,6 +456,12 @@ class Database:
             rows = await cur.fetchall()
         return [self._row_to_watch(r) for r in rows]
 
+    async def list_active_watches(self) -> list[WatchRecord]:
+        async with self.conn.execute(
+            "SELECT * FROM watchlists WHERE status = 'active' ORDER BY travel_date, time_start, id"
+        ) as cur:
+            return [self._row_to_watch(r) for r in await cur.fetchall()]
+
     async def get_watch(self, watch_id: int) -> WatchRecord | None:
         async with self.conn.execute(
             "SELECT * FROM watchlists WHERE id = ? AND status != 'deleted'",
@@ -499,12 +519,16 @@ class Database:
         await self.conn.executemany(
             """
             INSERT INTO seat_snapshots
-            (rail, origin_id, dest_id, travel_date, train_no, std_status, biz_status, checked_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            (rail, origin_id, dest_id, travel_date, train_no, std_status, biz_status, checked_at,
+             dep_time, arr_time, train_type_name)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(rail, origin_id, dest_id, travel_date, train_no) DO UPDATE SET
                 std_status = excluded.std_status,
                 biz_status = excluded.biz_status,
-                checked_at = excluded.checked_at
+                checked_at = excluded.checked_at,
+                dep_time = excluded.dep_time,
+                arr_time = excluded.arr_time,
+                train_type_name = excluded.train_type_name
             """,
             [
                 (
@@ -516,6 +540,9 @@ class Database:
                     o.std_status.value,
                     o.biz_status.value,
                     now,
+                    o.dep_time,
+                    o.arr_time,
+                    o.train_type_name,
                 )
                 for o in offers
             ],
@@ -574,12 +601,14 @@ class Database:
         )
         await self.conn.commit()
 
+    async def get_monthly_tdx_calls(self) -> int:
+        ym = datetime.now(TAIPEI_TZ).strftime("%Y-%m")
+        return int(await self.get_state(f"tdx_calls_{ym}") or 0)
+
     async def inc_monthly_tdx_calls(self) -> int:
         ym = datetime.now(TAIPEI_TZ).strftime("%Y-%m")
-        key = f"tdx_calls_{ym}"
-        raw = await self.get_state(key)
-        count = int(raw) + 1 if raw else 1
-        await self.set_state(key, str(count))
+        count = await self.get_monthly_tdx_calls() + 1
+        await self.set_state(f"tdx_calls_{ym}", str(count))
         return count
 
     async def get_admin_stats(self) -> dict:
@@ -716,7 +745,8 @@ class Database:
     async def get_group_snapshots(self, key: WatchGroupKey) -> dict[str, dict]:
         async with self.conn.execute(
             """
-            SELECT train_no, std_status, biz_status, checked_at
+            SELECT train_no, std_status, biz_status, checked_at,
+                   dep_time, arr_time, train_type_name
             FROM seat_snapshots
             WHERE rail = ? AND origin_id = ? AND dest_id = ? AND travel_date = ?
             """,

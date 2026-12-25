@@ -33,12 +33,12 @@ class AdminCog(commands.GroupCog, group_name="admin", description="管理員控�
         embed.add_field(name="票價快取筆數", value=str(stats["cached_fares"]), inline=True)
         embed.add_field(
             name=f"{stats['month']} TDX 呼叫次數",
-            value=str(stats["tdx_calls_this_month"]),
+            value=f"{stats['tdx_calls_this_month']} / {self.bot.settings.tdx_monthly_calls}",
             inline=True,
         )
-        embed.add_field(name="TRA 模式", value=self.bot.settings.tra_mode, inline=True)
         embed.set_footer(
             text=f"TDX 限流：{self.bot.settings.tdx_max_req_per_min} 次/分｜高鐵當日每 {self.bot.settings.thsr_today_interval_min} 分"
+            f"｜台鐵近兩日每 {self.bot.settings.tra_interval_min} 分"
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
 
