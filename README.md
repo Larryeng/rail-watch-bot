@@ -1,61 +1,118 @@
-# SharkYY 雙鐵監票機器人（Discord Bot + Liquid Glass Web UI）
+<p align="center">
+  <img src="web/static/logo-180.png" width="96" alt="Rail Watch 標誌" />
+</p>
 
-專為小規模親友伺服器設計的**台鐵 + 高鐵**票價與餘位監控系統，整合 **Discord Slash Commands** 與 **質感黑 Apple Liquid Glass 響應式網頁面板**（支援 `sharkyy.org` 與樹莓派 5 長期運作）。
+<h1 align="center">SharkYY Rail Watch｜雙鐵監票機器人</h1>
 
-> **合規聲明**：本專案不破解驗證碼、不自動送出訂票或佔位、不儲存身分證字號與帳密。僅提供票價試算、雙鐵 TDX 官方餘位狀態變化提醒，以及一鍵開啟官方頁面手動購票。
+<p align="center">
+  盯著台鐵和高鐵的餘位，有人退票就用 Discord 通知你。
+</p>
 
----
+![Rail Watch 網頁面板：台鐵與高鐵的餘位、票價和大學生優惠](docs/images/overview.webp)
 
-## 功能亮點
+車票賣完了，又不想一直重新整理官網？把路線、日期和時段交給 Rail Watch，它會定時查詢餘位。一有座位釋出，就在 Discord 列出所有符合的車次，並附上官網連結讓你去訂票。
 
-- **質感黑 Liquid Glass Web UI（隨時隨地監看）**
-  - 深邃黑曜石底色 + 動態液態光場 + 磨砂折射卡片 + 游標跟隨高光 + 滑動膠囊導覽。
-  - 車站選擇器仿台鐵官網：縣市／支線分組、常用站，並可直接輸入站名或代碼搜尋（分組資料在 `bot/station_groups.py`）。
-  - 手機版底部浮動 Dock，適合隨時在手機上檢視快照、通知紀錄、新增監控與試算票價。
-  - 內建 `WEB_ACCESS_TOKEN` 存取密碼保護（HttpOnly Cookie Session）。
-- **Discord Bot 多帳號隔離監控（情境 A）**
-  - 以 Discord User ID 隔離清單、上限配額與通知方式（DM 或頻道 `@提及`）。
-  - **查詢去重合併**：多人監控同一組「鐵路＋起訖站＋日期」只查一次 API。
-- **高鐵智慧排程**（配合 TDX 官方更新頻率）
-  - 當日（D）：每 12 分鐘檢查（`THSR_TODAY_INTERVAL_MIN`）。
-  - 未來（D+1～D+27）：每日 `10:05`、`16:05`、`22:05` 檢查。
-- **台鐵對號車餘位**（TDX 官方 `AvailableSeatStatus`，每次查詢即時向臺鐵取得）
-  - 查詢間隔依本月剩餘額度自動調整：乘車日前一天起最快每 2 分鐘（`TRA_INTERVAL_MIN`），一週內放寬為 4 倍間隔，更早為 12 倍。
-  - 從「已售完」變成有位一律立即通知，不受冷卻時間限制。
-  - 通知會列出所有符合的車次；台鐵附上官網連結，已帶入日期、起訖站與時段，每班都可直接按「訂票」。
-  - TDX 限制單次時段 8 小時，較長的時段會自動分段查詢；區間車免訂位，不在餘位資料內。
-  - 本月呼叫達 `TDX_MONTHLY_CALLS`（免費會員約 4,500 次）時暫停台鐵自動查詢。
-- **大學生優惠標示**
-  - 台鐵：依官網「大學生優惠車次表」標出每班車的 5／7／8 折與折扣後票價（首頁、即時檢查與 Discord 通知）。資料來源：國營臺灣鐵路股份有限公司；車次表更新時請改 `bot/student_discount.py`。
-  - 高鐵：列出 5 折、75 折、88 折各是多少錢。適用車次只在高鐵官網公布，且引用須經書面同意，因此附上官網連結而不自動抓取。
-- **新增監控後立即查第一次**，不必等下一輪排程。
-- **單一進程零衝突**：FastAPI 與 Discord Bot 共用同一個 asyncio 事件迴圈、SQLite 與 TDX 限流器。
+專為親友小群組設計：每個人在 Discord 管理自己的監控，查同一條路線時只呼叫一次 API，用免費的 TDX 額度就能運作。
 
----
+> **本專案不會替你訂票。** 不破解驗證碼、不自動送出訂單或佔位，也不儲存身分證字號與帳密。訂票請到官方網站完成。本專案與台鐵、高鐵公司無關。
 
-## 本地快速啟動（Windows / macOS / Linux）
+## 畫面
+
+| 餘位與票價 | 車站選擇 | 時間選擇 |
+| :---: | :---: | :---: |
+| <img src="docs/images/mobile-board.webp" width="250" alt="手機版餘位列表，標出大學生折扣與折後票價" /> | <img src="docs/images/mobile-station-picker.webp" width="250" alt="依縣市分組的車站選擇器" /> | <img src="docs/images/mobile-time-picker.webp" width="250" alt="圓形指針的時間選擇器" /> |
+| 有位的車次排在最前面 | 依縣市或支線分組，也能直接搜尋 | 轉動指針選擇時段 |
+
+<sub>截圖使用示範資料。台鐵班次取自官網時刻表，座位狀態與高鐵班次為虛構。</sub>
+
+### Discord 通知範例
+
+> **台鐵餘位提醒｜臺北 → 花蓮**
+>
+> **座位有限**｜3 班（原本已售完）<br>
+> **22 次** 普悠瑪｜07:05 → 09:13｜大學生 7折 **$408**<br>
+> **428 次** 自強(3000)｜13:52 → 16:21｜大學生 8折 **$466**<br>
+> **436 次** 自強(3000)｜18:00 → 20:15｜大學生 5折 **$292**
+>
+> 訂票網站：開啟台鐵官網，查看這些車次並訂票
+
+## 功能
+
+- **餘位通知**：從「已售完」變成有位就立即通知，可發到頻道或私訊。台鐵的連結已帶入日期、起訖站與時段，每班車旁邊都有「訂票」按鈕。
+- **大學生優惠**：台鐵標出每班車的 5／7／8 折與折後票價；高鐵列出 5 折、75 折、88 折的價格，並附上官網的適用車次連結。
+- **票價試算**：支援全票、孩童、敬老、愛心的多人組合。
+- **網頁面板**：電腦和手機都能用，可新增監控、即時檢查、看通知紀錄，也能設定存取密碼。
+- **額度控管**：依本月剩餘的 TDX 額度自動調整查詢頻率，剩餘額度少時會自動放慢。
+
+## 運作方式
+
+```mermaid
+flowchart LR
+  A[TDX 官方餘位資料] --> B[排程查詢<br/>相同路線合併]
+  B --> C{和上次比較<br/>有座位釋出？}
+  C -- 有 --> D[Discord 通知<br/>附官網連結]
+  C -- 沒有 --> E[等下一輪]
+  B --> F[(SQLite)]
+  F --> G[網頁面板]
+```
+
+多久查一次：
+
+| | 乘車日前後 | 一週內 | 更早 |
+| :--- | :--- | :--- | :--- |
+| **台鐵** | 最快每 2 分鐘 | 間隔的 4 倍 | 間隔的 12 倍 |
+| **高鐵** | 當日每 12 分鐘 | 每天 10:05、16:05、22:05 | 同左 |
+
+- 新增監控後會立即查第一次，不必等下一輪。
+- 高鐵的查詢時間是配合 TDX 的更新頻率。
+- 台鐵只包含對號車，區間車免訂位，不在餘位資料內。
+- 本月呼叫達 `TDX_MONTHLY_CALLS`（免費會員約 4,500 次）時，暫停台鐵自動查詢。
+
+## 本地快速啟動
+
+建議使用 Python 3.11 以上，並準備 [Discord Bot Token](https://discord.com/developers/applications) 和免費的 [TDX 金鑰](https://tdx.transportdata.tw/)。
+
+**Windows（PowerShell）**
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-編輯 `.env` 填入：
-- `DISCORD_TOKEN`、`DISCORD_GUILD_ID`、`ADMIN_IDS`
-- `TDX_CLIENT_ID`、`TDX_CLIENT_SECRET`
-- `WEB_DOMAIN=sharkyy.org`、`WEB_ACCESS_TOKEN=請設定強密碼`
+> 找不到 `python` 時，請改用你安裝的 Python 完整路徑，或在編輯器裡選擇 Python 環境後再執行。只有第一行需要，之後都用 `.venv` 裡的 Python。
 
-啟動：
+**macOS / Linux**
 
-```powershell
-python -m bot.main
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+cp .env.example .env
 ```
 
-- Web UI 預設開啟於 `http://localhost:8080`
-- 若只想先單獨預覽網頁介面，可於 `.env` 設定 `WEB_ONLY=true`。
-- 首頁最下方可顯示贊助區塊：把贊助頁網址填到 `DONATE_URL` 才會出現，留空則不顯示。
+編輯 `.env`：
+
+| 設定 | 說明 |
+| :--- | :--- |
+| `DISCORD_TOKEN` | Discord Bot Token |
+| `DISCORD_GUILD_ID` | 伺服器 ID，填了指令會更快出現 |
+| `ADMIN_IDS` | 管理員的 Discord User ID |
+| `TDX_CLIENT_ID`、`TDX_CLIENT_SECRET` | TDX 金鑰 |
+| `DEFAULT_NOTIFY_CHANNEL_ID` | 預設通知頻道，留空則私訊 |
+| `WEB_ACCESS_TOKEN` | 網頁存取密碼。**對外開放前務必設定**：進得去的人都能看到並修改所有監控 |
+| `DONATE_URL` | 贊助頁網址，留空則不顯示贊助區塊 |
+
+啟動後打開 <http://localhost:8080>：
+
+```powershell
+.\.venv\Scripts\python.exe -m bot.main      # Windows
+```
+
+```bash
+.venv/bin/python -m bot.main                # macOS / Linux
+```
+
+只想看網頁介面，可在 `.env` 設定 `WEB_ONLY=true`。
 
 ---
 
@@ -149,3 +206,23 @@ source .venv/bin/activate
 pip install -r requirements.txt
 sudo systemctl restart rail-bot
 ```
+
+---
+
+## 專案結構
+
+| 路徑 | 內容 |
+| :--- | :--- |
+| `bot/adapters/` | TDX 連線，以及台鐵、高鐵的資料轉換 |
+| `bot/scheduler.py` | 排程查詢、狀態比對與通知 |
+| `bot/cogs/` | Discord 指令 |
+| `bot/web/`、`web/` | 網頁 API 與前端（無需建置） |
+| `bot/station_groups.py` | 車站的縣市與支線分組 |
+| `bot/student_discount.py` | 台鐵大學生優惠車次表，官網更新時需手動修改 |
+| `deploy/` | 樹莓派部署腳本與設定 |
+
+## 資料來源
+
+- 餘位、票價與時刻：交通部 [TDX 運輸資料流通服務](https://tdx.transportdata.tw/)
+- 台鐵大學生優惠車次表與車站分組：國營臺灣鐵路股份有限公司
+- 高鐵大學生優惠的適用車次須經書面同意才能引用，因此只附上官網連結，不自動抓取
