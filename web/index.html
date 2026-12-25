@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#050608" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>SharkYY 雙鐵監控 · Rail Watch</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- 背景動態液態光場 -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+    <div class="orb orb-4"></div>
+    <div class="noise-layer"></div>
+  </div>
+
+  <!-- 登入遮罩（設定 WEB_ACCESS_TOKEN 時自動啟用） -->
+  <div id="loginOverlay" class="login-overlay hidden">
+    <div class="login-card glass glass-strong">
+      <div class="brand-mark lg">
+        <span class="brand-dot"></span>
+      </div>
+      <h1>SharkYY Rail Watch</h1>
+      <p class="muted">輸入存取密碼以解鎖雙鐵即時監控面板</p>
+      <form id="loginForm" class="login-form">
+        <input
+          id="loginTokenInput"
+          type="password"
+          class="glass-input"
+          placeholder="請輸入 WEB_ACCESS_TOKEN"
+          autocomplete="current-password"
+          required
+        />
+        <button type="submit" class="btn-liquid btn-primary full">解鎖面板</button>
+      </form>
+      <p id="loginError" class="error-text hidden"></p>
+    </div>
+  </div>
+
+  <!-- 主應用容器 -->
+  <div id="appShell" class="app-shell hidden">
+    <!-- 頂部玻璃標題列 -->
+    <header class="top-bar glass">
+      <div class="top-left">
+        <div class="brand-mark">
+          <span class="brand-dot"></span>
+        </div>
+        <div>
+          <div class="brand-title">Rail Watch</div>
+          <div id="domainBadge" class="brand-sub">sharkyy.org</div>
+        </div>
+      </div>
+
+      <!-- 桌機版浮動膠囊導覽 -->
+      <nav class="pill-nav desktop-nav" aria-label="主選單">
+        <div id="navIndicator" class="nav-indicator"></div>
+        <button class="nav-btn active" data-tab="overview">總覽</button>
+        <button class="nav-btn" data-tab="watches">監控管理</button>
+        <button class="nav-btn" data-tab="fare">票價試算</button>
+        <button class="nav-btn" data-tab="system">系統設定</button>
+      </nav>
+
+      <div class="top-right">
+        <div id="liveStatusPill" class="status-pill">
+          <span class="pulse-dot"></span>
+          <span id="liveStatusText">連線中</span>
+        </div>
+        <button id="refreshAllBtn" class="icon-btn glass-chip" title="重新整理">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+            <polyline points="21 3 21 9 15 9" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 主內容區 -->
+    <main class="main-content">
+      <!-- ── 總覽 Tab ── -->
+      <section id="tab-overview" class="tab-panel active">
+        <div class="hero-row">
+          <div>
+            <h2 class="page-title">即時監控總覽</h2>
+            <p class="page-desc">台鐵與高鐵狀態、去重排程效率與親友通知動態</p>
+          </div>
+          <div class="hero-actions">
+            <span id="clockText" class="clock-chip glass-chip">--:--:--</span>
+            <button id="openAddModalHero" class="btn-liquid btn-primary">＋ 新增監控</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <article class="kpi-card glass glass-hover">
+            <div class="kpi-label">啟用監控</div>
+            <div id="kpiActiveWatches" class="kpi-value">—</div>
+            <div class="kpi-meta">跨帳號即時追蹤</div>
+          </article>
+          <article class="kpi-card glass glass-hover">
+            <div class="kpi-label">去重查詢群組</div>
+            <div id="kpiDedupGroups" class="kpi-value">—</div>
+            <div class="kpi-meta">相同區間只查一次</div>
+          </article>
+          <article class="kpi-card glass glass-hover">
+            <div class="kpi-label">本月 TDX 呼叫</div>
+            <div id="kpiTdxCalls" class="kpi-value">—</div>
+            <div id="kpiTdxMeta" class="kpi-meta">限流保護中</div>
+          </article>
+          <article class="kpi-card glass glass-hover">
+            <div class="kpi-label">監控成員</div>
+            <div id="kpiUsers" class="kpi-value">—</div>
+            <div id="kpiBotMeta" class="kpi-meta">Discord Bot</div>
+          </article>
+        </div>
+
+        <div class="two-col">
+          <div class="panel glass">
+            <div class="panel-header">
+              <h3>最新餘位快照</h3>
+              <span class="badge-soft">高鐵 TDX</span>
+            </div>
+            <div id="snapshotList" class="data-list">
+              <div class="empty-state">尚未有快照紀錄</div>
+            </div>
+          </div>
+
+          <div class="panel glass">
+            <div class="panel-header">
+              <h3>近期通知紀錄</h3>
+              <span class="badge-soft">Edge-Trigger</span>
+            </div>
+            <div id="notificationList" class="data-list">
+              <div class="empty-state">尚未觸發任何通知</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── 監控管理 Tab ── -->
+      <section id="tab-watches" class="tab-panel">
+        <div class="hero-row">
+          <div>
+            <h2 class="page-title">監控清單管理</h2>
+            <p class="page-desc">篩選不同帳號與路線，支援手動即時檢查與狀態切換</p>
+          </div>
+          <div class="hero-actions">
+            <button id="openAddModalBtn" class="btn-liquid btn-primary">＋ 新增監控</button>
+          </div>
+        </div>
+
+        <div class="filter-bar glass">
+          <div class="seg-group" id="watchRailFilter">
+            <button class="seg-btn active" data-rail="">全部</button>
+            <button class="seg-btn" data-rail="THSR">高鐵</button>
+            <button class="seg-btn" data-rail="TRA">台鐵</button>
+          </div>
+          <select id="watchStatusFilter" class="glass-select">
+            <option value="">全部狀態</option>
+            <option value="active">監控中</option>
+            <option value="paused">已暫停</option>
+            <option value="expired">已過期</option>
+          </select>
+          <select id="watchUserFilter" class="glass-select">
+            <option value="">全部成員</option>
+          </select>
+        </div>
+
+        <div id="watchGrid" class="watch-grid">
+          <div class="panel glass empty-state">載入中...</div>
+        </div>
+      </section>
+
+      <!-- ── 票價試算 Tab ── -->
+      <section id="tab-fare" class="tab-panel">
+        <div class="hero-row">
+          <div>
+            <h2 class="page-title">雙鐵票價試算</h2>
+            <p class="page-desc">本地 SQLite 快取 TDX 票價表，快速試算多票種組合</p>
+          </div>
+        </div>
+
+        <div class="two-col fare-layout">
+          <form id="fareForm" class="panel glass form-stack">
+            <div class="seg-group full" id="fareRailSwitch">
+              <button type="button" class="seg-btn active" data-rail="THSR">高鐵 THSR</button>
+              <button type="button" class="seg-btn" data-rail="TRA">台鐵 TRA</button>
+            </div>
+
+            <div class="station-pair">
+              <div class="field">
+                <label>出發站</label>
+                <select id="fareOrigin" class="glass-select full" required></select>
+              </div>
+              <button type="button" id="fareSwapBtn" class="icon-btn glass-chip swap-btn" title="交換起訖站">⇄</button>
+              <div class="field">
+                <label>到達站</label>
+                <select id="fareDest" class="glass-select full" required></select>
+              </div>
+            </div>
+
+            <div id="fareCabinField" class="field">
+              <label>車廂艙等（高鐵）</label>
+              <div class="seg-group full" id="fareCabinSwitch">
+                <button type="button" class="seg-btn active" data-cabin="1">標準車廂</button>
+                <button type="button" class="seg-btn" data-cabin="2">商務車廂</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>票種張數</label>
+              <div class="stepper-grid">
+                <div class="stepper glass-chip" data-prefix="fare" data-key="adult">
+                  <span>全票</span>
+                  <div class="stepper-ctrl">
+                    <button type="button" data-delta="-1">−</button>
+                    <strong data-val>1</strong>
+                    <button type="button" data-delta="1">＋</button>
+                  </div>
+                </div>
+                <div class="stepper glass-chip" data-prefix="fare" data-key="child">
+                  <span>孩童</span>
+                  <div class="stepper-ctrl">
+                    <button type="button" data-delta="-1">−</button>
+                    <strong data-val>0</strong>
+                    <button type="button" data-delta="1">＋</button>
+                  </div>
+                </div>
+                <div class="stepper glass-chip" data-prefix="fare" data-key="elder">
+                  <span>敬老</span>
+                  <div class="stepper-ctrl">
+                    <button type="button" data-delta="-1">−</button>
+                    <strong data-val>0</strong>
+                    <button type="button" data-delta="1">＋</button>
+                  </div>
+                </div>
+                <div class="stepper glass-chip" data-prefix="fare" data-key="disabled">
+                  <span>愛心</span>
+                  <div class="stepper-ctrl">
+                    <button type="button" data-delta="-1">−</button>
+                    <strong data-val>0</strong>
+                    <button type="button" data-delta="1">＋</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <button type="submit" class="btn-liquid btn-primary full">試算票價</button>
+          </form>
+
+          <div class="panel glass">
+            <div class="panel-header">
+              <h3>試算結果</h3>
+              <span id="fareResultBadge" class="badge-soft">待查詢</span>
+            </div>
+            <div id="fareResults" class="data-list">
+              <div class="empty-state">選擇路線與票種後點擊「試算票價」</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ── 系統設定 Tab ── -->
+      <section id="tab-system" class="tab-panel">
+        <div class="hero-row">
+          <div>
+            <h2 class="page-title">系統與快取管理</h2>
+            <p class="page-desc">檢視樹莓派節點、網域、TDX 連線狀態與維護工具</p>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="panel glass">
+            <div class="panel-header">
+              <h3>運行狀態</h3>
+            </div>
+            <div id="systemInfoList" class="kv-list"></div>
+          </div>
+
+          <div class="panel glass form-stack">
+            <div class="panel-header">
+              <h3>快取與安全維護</h3>
+            </div>
+            <p class="muted small">台鐵票價異動或新增車站時，可手動同步更新本地 SQLite 快取。</p>
+            <div class="btn-row">
+              <button class="btn-liquid" data-refresh="stations">同步車站清單</button>
+              <button class="btn-liquid" data-refresh="fares">清除票價快取</button>
+              <button class="btn-liquid btn-primary" data-refresh="all">全部重整</button>
+            </div>
+            <div class="divider"></div>
+            <div class="btn-row">
+              <a id="thsrOfficialLink" href="https://irs.thsrc.com.tw/IMINT/" target="_blank" rel="noopener" class="btn-liquid">高鐵官方訂票 ↗</a>
+              <a id="traOfficialLink" href="https://tip.railway.gov.tw/tra-tip-web/tip/tip001/tip112/querybytime" target="_blank" rel="noopener" class="btn-liquid">台鐵官方查詢 ↗</a>
+              <button id="logoutBtn" class="btn-liquid btn-danger hidden">登出面板</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel glass mt-20">
+          <div class="panel-header">
+            <h3>成員配額列表</h3>
+          </div>
+          <div id="userList" class="data-list"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 手機版底部浮動玻璃 Dock -->
+    <nav class="mobile-dock glass glass-strong" aria-label="行動選單">
+      <button class="dock-btn active" data-tab="overview">
+        <span>總覽</span>
+      </button>
+      <button class="dock-btn" data-tab="watches">
+        <span>監控</span>
+      </button>
+      <button class="dock-btn" data-tab="fare">
+        <span>票價</span>
+      </button>
+      <button class="dock-btn" data-tab="system">
+        <span>系統</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- 新增監控 Modal -->
+  <div id="addWatchModal" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card glass glass-strong">
+      <div class="panel-header">
+        <h3>新增雙鐵監控</h3>
+        <button id="closeAddModal" class="icon-btn glass-chip" aria-label="關閉">✕</button>
+      </div>
+      <form id="addWatchForm" class="form-stack">
+        <div class="seg-group full" id="watchModalRailSwitch">
+          <button type="button" class="seg-btn active" data-rail="THSR">高鐵 THSR</button>
+          <button type="button" class="seg-btn" data-rail="TRA">台鐵 TRA</button>
+        </div>
+
+        <div class="station-pair">
+          <div class="field">
+            <label>出發站</label>
+            <select id="mwOrigin" class="glass-select full" required></select>
+          </div>
+          <button type="button" id="mwSwapBtn" class="icon-btn glass-chip swap-btn" title="交換">⇄</button>
+          <div class="field">
+            <label>到達站</label>
+            <select id="mwDest" class="glass-select full" required></select>
+          </div>
+        </div>
+
+        <div class="three-col">
+          <div class="field">
+            <label>乘車日期</label>
+            <input id="mwDate" type="date" class="glass-input full" required />
+          </div>
+          <div class="field">
+            <label>最早出發</label>
+            <input id="mwStart" type="time" class="glass-input full" value="07:00" required />
+          </div>
+          <div class="field">
+            <label>最晚出發</label>
+            <input id="mwEnd" type="time" class="glass-input full" value="22:00" required />
+          </div>
+        </div>
+
+        <div id="mwCabinField" class="field">
+          <label>車廂艙等（高鐵）</label>
+          <div class="seg-group full" id="mwCabinSwitch">
+            <button type="button" class="seg-btn active" data-cabin="1">標準車廂</button>
+            <button type="button" class="seg-btn" data-cabin="2">商務車廂</button>
+          </div>
+        </div>
+
+        <div class="two-col-tight">
+          <div class="field">
+            <label>指定車次（逗號分隔，選填）</label>
+            <input id="mwTrainNos" type="text" class="glass-input full" placeholder="例：0605,0815" />
+          </div>
+          <div class="field">
+            <label>車種關鍵字（選填）</label>
+            <input id="mwTrainTypes" type="text" class="glass-input full" placeholder="例：自強,普悠瑪" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label>票種張數</label>
+          <div class="stepper-grid">
+            <div class="stepper glass-chip" data-prefix="mw" data-key="adult">
+              <span>全票</span>
+              <div class="stepper-ctrl">
+                <button type="button" data-delta="-1">−</button>
+                <strong data-val>1</strong>
+                <button type="button" data-delta="1">＋</button>
+              </div>
+            </div>
+            <div class="stepper glass-chip" data-prefix="mw" data-key="child">
+              <span>孩童</span>
+              <div class="stepper-ctrl">
+                <button type="button" data-delta="-1">−</button>
+                <strong data-val>0</strong>
+                <button type="button" data-delta="1">＋</button>
+              </div>
+            </div>
+            <div class="stepper glass-chip" data-prefix="mw" data-key="elder">
+              <span>敬老</span>
+              <div class="stepper-ctrl">
+                <button type="button" data-delta="-1">−</button>
+                <strong data-val>0</strong>
+                <button type="button" data-delta="1">＋</button>
+              </div>
+            </div>
+            <div class="stepper glass-chip" data-prefix="mw" data-key="disabled">
+              <span>愛心</span>
+              <div class="stepper-ctrl">
+                <button type="button" data-delta="-1">−</button>
+                <strong data-val>0</strong>
+                <button type="button" data-delta="1">＋</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <p id="mwHint" class="muted small">高鐵將配合 TDX 官方週期自動檢查，狀態變好立即通知。</p>
+        <button type="submit" class="btn-liquid btn-primary full">建立監控</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 即時檢查結果 Modal -->
+  <div id="checkModal" class="modal-overlay hidden" role="dialog" aria-modal="true">
+    <div class="modal-card glass glass-strong">
+      <div class="panel-header">
+        <h3 id="checkModalTitle">即時檢查結果</h3>
+        <button id="closeCheckModal" class="icon-btn glass-chip" aria-label="關閉">✕</button>
+      </div>
+      <div id="checkModalBody" class="data-list"></div>
+      <div class="modal-footer">
+        <a id="checkBookingLink" href="#" target="_blank" rel="noopener" class="btn-liquid btn-primary full">開啟官方訂票／查詢頁 ↗</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast 通知氣泡 -->
+  <div id="toast" class="toast glass glass-strong hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

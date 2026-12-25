@@ -1,0 +1,22 @@
+[Unit]
+Description=SharkYY Rail Watch (Discord Bot + Liquid Glass Web UI)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/opt/rail-watch-bot
+EnvironmentFile=/opt/rail-watch-bot/.env
+ExecStart=/opt/rail-watch-bot/.venv/bin/python -m bot.main
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+
+# 基礎安全強化
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
