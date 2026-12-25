@@ -21,7 +21,7 @@ from bot.adapters.thsr import THSR_BOOKING_URL
 from bot.adapters.tra import TRA_BOOKING_URL
 from bot.cogs.common import parse_csv_tokens, validate_date, validate_time_window
 from bot.db import Database
-from bot.fare_service import FareService
+from bot.fare_service import FareService, TrainPrice
 from bot.models import Rail, SeatStatus, TicketMix, TrainOffer, WatchGroupKey
 from bot.scheduler import WatchScheduler
 from bot.station_groups import build_catalog
@@ -69,6 +69,14 @@ def _asset_version() -> str:
         st = f.stat()
         digest.update(f"{f.name}:{st.st_mtime_ns}:{st.st_size};".encode())
     return digest.hexdigest()[:10]
+
+
+def _price_fields(price: TrainPrice | None) -> dict[str, Any]:
+    return {
+        "price": price.full if price else None,
+        "student_label": price.student_label if price else None,
+        "student_price": price.student_price if price else None,
+    }
 
 
 def _etag_response(request: Request, body: bytes, media_type: str, cache: str) -> Response:
@@ -214,7 +222,7 @@ def create_web_app(
                 "tdx_configured": tdx.is_configured,
                 "tdx_max_req_per_min": settings.tdx_max_req_per_min,
                 "thsr_today_interval_min": settings.thsr_today_interval_min,
-                "tra_interval_min": settings.tra_interval_min,
+                "tra_interval_min": watch_scheduler.tra_minutes,
                 "tdx_monthly_calls": settings.tdx_monthly_calls,
                 "auth_required": _auth_required(),
                 "default_notify_channel_id": (
@@ -259,11 +267,15 @@ def create_web_app(
         now = datetime.now(TAIPEI_TZ)
         today, clock = now.strftime("%Y-%m-%d"), now.strftime("%H:%M")
         cache: dict[WatchGroupKey, dict[str, dict]] = {}
+        thsr_timetable_url = "https://www.thsrc.com.tw/ArticleContent/a3b630bb-1066-4352-a1ef-58c7b4e8ef7c"
         board: list[dict[str, Any]] = []
         for w in await db.list_active_watches():
             key = w.group_key
             if key not in cache:
                 cache[key] = await db.get_group_snapshots(key)
+            fares = await fare_service.cached_adult_fares(
+                w.rail, w.origin_id, w.dest_id, w.cabin_class
+            )
             trains: list[tuple[bool, str, TrainOffer]] = []
             checked_at = ""
             for no, snap in cache[key].items():
@@ -298,6 +310,18 @@ def create_web_app(
                     "time_end": w.time_end,
                     "booking_url": THSR_BOOKING_URL if w.rail is Rail.THSR else TRA_BOOKING_URL,
                     "checked_at": checked_at,
+                    "interval_min": (
+                        int(watch_scheduler.tra_interval(w.travel_date).total_seconds() // 60)
+                        if w.rail is Rail.TRA
+                        else None
+                    ),
+                    # 高鐵適用車次只在官網公布，這裡列出各折扣的價錢並附上官網查詢頁
+                    "student_tiers": (
+                        fare_service.thsr_student_tiers(fares)
+                        if w.rail is Rail.THSR and w.cabin_class == 1
+                        else []
+                    ),
+                    "student_url": thsr_timetable_url,
                     "trains": [
                         {
                             "no": o.train_no,
@@ -305,6 +329,7 @@ def create_web_app(
                             "dep": o.dep_time,
                             "arr": o.arr_time,
                             "status": o.status_for_cabin(w.cabin_class).value,
+                            **_price_fields(fare_service.price_train(o, fares)),
                         }
                         for _, _, o in trains
                     ],
@@ -461,6 +486,7 @@ def create_web_app(
         except TDXError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         matched = [o for o in offers if w.matches_offer(o)]
+        fares = await fare_service.cached_adult_fares(w.rail, w.origin_id, w.dest_id, w.cabin_class)
         return {
             "watch_id": watch_id,
             "rail": w.rail.value,
@@ -476,6 +502,7 @@ def create_web_app(
                     "status_label": o.status_for_cabin(w.cabin_class).label,
                     "std_status": o.std_status.value,
                     "biz_status": o.biz_status.value,
+                    **_price_fields(fare_service.price_train(o, fares)),
                 }
                 for o in matched
             ],

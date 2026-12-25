@@ -133,8 +133,8 @@ class WatchCog(commands.GroupCog, group_name="watch", description="管理個人�
         tip = ""
         if rail_enum is Rail.TRA:
             tip = (
-                "\n> ℹ️ 台鐵對號車餘位會自動檢查：乘車日前一天起每 "
-                f"{self.bot.settings.tra_interval_min} 分鐘一次，越早的日期間隔越長。"
+                "\n> ℹ️ 台鐵對號車餘位會自動檢查，越接近乘車日查得越密，最快每 "
+                f"{self.bot.settings.tra_interval_min} 分鐘一次（依 TDX 剩餘額度調整）。"
             )
         else:
             tip = (

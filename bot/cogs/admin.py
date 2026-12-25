@@ -38,7 +38,7 @@ class AdminCog(commands.GroupCog, group_name="admin", description="管理員控�
         )
         embed.set_footer(
             text=f"TDX 限流：{self.bot.settings.tdx_max_req_per_min} 次/分｜高鐵當日每 {self.bot.settings.thsr_today_interval_min} 分"
-            f"｜台鐵近兩日每 {self.bot.settings.tra_interval_min} 分"
+            f"｜台鐵近兩日每 {self.bot.watch_scheduler.tra_minutes} 分"
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
 

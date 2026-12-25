@@ -176,6 +176,7 @@ class FareRow:
     fare_class: int
     cabin_class: int
     price: int
+    distance: float = 0.0  # 乘車里程（公里），僅台鐵提供
 
 
 @dataclass(frozen=True)

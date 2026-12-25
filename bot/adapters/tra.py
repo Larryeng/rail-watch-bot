@@ -76,6 +76,7 @@ class TRAAdapter:
                     fare_class=int(fare.get("FareClass", 1)),
                     cabin_class=int(fare.get("CabinClass", 1)),
                     price=int(price),
+                    distance=float(item.get("TravelDistance") or 0),
                 )
                 key = (row.train_type, row.ticket_type, row.fare_class, row.cabin_class)
                 if key not in cheapest or row.price < cheapest[key].price:

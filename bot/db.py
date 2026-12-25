@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS fare_cache (
     cabin_class      INTEGER NOT NULL,
     price            INTEGER NOT NULL,
     updated_at       TEXT NOT NULL,
+    distance         REAL NOT NULL DEFAULT 0,
     PRIMARY KEY (rail, origin_id, dest_id, train_type, ticket_type, fare_class, cabin_class)
 );
 
@@ -151,6 +152,13 @@ class Database:
                 await self.conn.execute(
                     f"ALTER TABLE seat_snapshots ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"
                 )
+        async with self.conn.execute("PRAGMA table_info(fare_cache)") as cur:
+            existing = {r["name"] for r in await cur.fetchall()}
+        if "distance" not in existing:
+            await self.conn.execute(
+                "ALTER TABLE fare_cache ADD COLUMN distance REAL NOT NULL DEFAULT 0"
+            )
+            await self.conn.execute("DELETE FROM fare_cache")  # 舊快取沒有里程，下次用到再重抓
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -331,6 +339,7 @@ class Database:
                 fare_class=r["fare_class"],
                 cabin_class=r["cabin_class"],
                 price=r["price"],
+                distance=r["distance"],
             )
             for r in rows
         ]
@@ -346,8 +355,9 @@ class Database:
         await self.conn.executemany(
             """
             INSERT OR REPLACE INTO fare_cache
-            (rail, origin_id, dest_id, train_type, ticket_type, fare_class, cabin_class, price, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (rail, origin_id, dest_id, train_type, ticket_type, fare_class, cabin_class, price,
+             updated_at, distance)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 (
@@ -360,6 +370,7 @@ class Database:
                     f.cabin_class,
                     f.price,
                     now,
+                    f.distance,
                 )
                 for f in fares
             ],

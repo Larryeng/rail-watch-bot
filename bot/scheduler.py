@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import date, datetime, timedelta
 
 import discord
@@ -11,7 +12,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from bot.adapters.tdx_client import TDXError, TDXNotConfiguredError
 from bot.adapters.thsr import THSRAdapter
-from bot.adapters.tra import TRAAdapter
+from bot.adapters.tra import TRAAdapter, split_window
 from bot.db import Database
 from bot.fare_service import FareService
 from bot.models import (
@@ -26,6 +27,13 @@ from bot.models import (
 from config import TAIPEI_TZ, Settings
 
 log = logging.getLogger(__name__)
+
+# 額度不夠時，台鐵近兩日的檢查最慢放寬到這個間隔（分鐘）
+TRA_SLOWEST_MIN = 30
+# 目前的監控最多動用本月剩餘額度的一半，其餘留給高鐵、手動檢查與之後新增的監控
+TRA_QUOTA_SHARE = 0.5
+# (乘車日前幾天起, 間隔倍數)：越接近乘車日查得越密
+TRA_TIERS = ((1, 1), (7, 4), (math.inf, 12))
 
 
 def build_booking_view(url: str, label: str = "前往官方訂票／查餘位") -> discord.ui.View:
@@ -55,7 +63,9 @@ class WatchScheduler:
         self.fare_service = fare_service
         self.scheduler = AsyncIOScheduler(timezone=TAIPEI_TZ)
         self._last_check: dict[WatchGroupKey, datetime] = {}
+        self._fares_tried: dict[tuple[Rail, str, str], date] = {}
         self._background: set[asyncio.Task] = set()
+        self.tra_minutes = TRA_SLOWEST_MIN  # 近兩日目前的間隔，由 _plan_tra 依額度更新
 
     def start(self) -> None:
         # 高鐵當日 (D)：配合官方每 10 分鐘更新一次
@@ -76,10 +86,10 @@ class WatchScheduler:
             max_instances=1,
             coalesce=True,
         )
-        # 台鐵：TDX 即時向臺鐵查詢，依乘車日遠近決定每組是否輪到（見 tra_interval）
+        # 台鐵：TDX 即時向臺鐵查詢，查得越密越快發現退票；每分鐘看一次哪些路線輪到了
         self.scheduler.add_job(
             self.poll_tra,
-            IntervalTrigger(minutes=self.settings.tra_interval_min, timezone=TAIPEI_TZ),
+            IntervalTrigger(minutes=1, timezone=TAIPEI_TZ),
             id="tra",
             replace_existing=True,
             max_instances=1,
@@ -97,7 +107,7 @@ class WatchScheduler:
         self.scheduler.start()
         log.info(
             "排程器已啟動：高鐵當日每 %d 分鐘；高鐵未來每日 10:05/16:05/22:05；"
-            "台鐵近兩日每 %d 分鐘；每日維護 00:05",
+            "台鐵依額度自動調整，最快每 %d 分鐘；每日維護 00:05",
             self.settings.thsr_today_interval_min,
             self.settings.tra_interval_min,
         )
@@ -134,16 +144,58 @@ class WatchScheduler:
         await self._check_groups(groups)
 
     def tra_interval(self, travel_date: str) -> timedelta:
-        """越接近乘車日查得越密，把每月 TDX 額度留給快出發的車。"""
         days = (date.fromisoformat(travel_date) - datetime.now(TAIPEI_TZ).date()).days
-        factor = 1 if days <= 1 else 4 if days <= 7 else 12
-        return timedelta(minutes=self.settings.tra_interval_min * factor)
+        factor = next(f for limit, f in TRA_TIERS if days <= limit)
+        return timedelta(minutes=self.tra_minutes * factor)
+
+    def _tra_demand(
+        self, key: WatchGroupKey, watchers: list[WatchRecord], now: datetime
+    ) -> tuple[int, float]:
+        """回傳 (每次查詢的呼叫數, 近兩日每分鐘查一次時到發車或月底共需的呼叫數)。"""
+        start = min(w.time_start for w in watchers)
+        end = max(w.time_end for w in watchers)
+        cost = len(split_window(start, end))
+        trip_day = datetime.fromisoformat(key.travel_date).replace(tzinfo=TAIPEI_TZ)
+        month_end = (now.replace(day=1) + timedelta(days=32)).replace(
+            day=1, hour=0, minute=0, second=0, microsecond=0
+        )
+        stop = min(datetime.fromisoformat(f"{key.travel_date}T{end}").replace(tzinfo=TAIPEI_TZ), month_end)
+        calls = 0.0
+        upper = stop
+        for limit, factor in TRA_TIERS:
+            tier_start = now if limit == math.inf else max(now, trip_day - timedelta(days=limit))
+            calls += max(0.0, (upper - tier_start).total_seconds() / 60) / factor
+            upper = min(upper, tier_start)
+        return cost, cost * calls
+
+    def _plan_tra(
+        self, groups: dict[WatchGroupKey, list[WatchRecord]], used: int, now: datetime
+    ) -> int:
+        """算出近兩日的檢查間隔：在剩餘額度與每分鐘限流內盡量快。"""
+        plans = [self._tra_demand(key, watchers, now) for key, watchers in groups.items()]
+        budget = (self.settings.tdx_monthly_calls - used) * TRA_QUOTA_SHARE
+        by_quota = sum(calls for _, calls in plans) / budget
+        # 每分鐘保留 1 次給手動檢查與高鐵
+        by_rate = sum(cost for cost, _ in plans) / max(1, self.settings.tdx_max_req_per_min - 1)
+        minutes = math.ceil(max(by_quota, by_rate, self.settings.tra_interval_min))
+        return min(minutes, max(TRA_SLOWEST_MIN, self.settings.tra_interval_min))
 
     async def poll_tra(self) -> None:
         now = datetime.now(TAIPEI_TZ)
         await self.db.expire_past_watches(now.strftime("%Y-%m-%d"))
         groups = await self.db.get_active_groups(Rail.TRA)
-        slack = timedelta(minutes=1)  # 容許排程觸發的些微誤差
+        if not groups:
+            return
+        used = await self.db.get_monthly_tdx_calls()
+        if used >= self.settings.tdx_monthly_calls:
+            log.warning("本月 TDX 呼叫已達 %d 次上限，暫停台鐵自動查詢", used)
+            return
+        minutes = self._plan_tra(groups, used, now)
+        if minutes != self.tra_minutes:
+            log.info("台鐵檢查間隔調整為每 %d 分鐘（本月已用 %d 次）", minutes, used)
+            self.tra_minutes = minutes
+
+        slack = timedelta(seconds=20)  # 容許排程觸發的些微誤差
         due = {
             key: watchers
             for key, watchers in groups.items()
@@ -152,10 +204,6 @@ class WatchScheduler:
         }
         if not due:
             return
-        used = await self.db.get_monthly_tdx_calls()
-        if used >= self.settings.tdx_monthly_calls:
-            log.warning("本月 TDX 呼叫已達 %d 次上限，暫停台鐵自動查詢", used)
-            return
         await self._check_groups(due)
 
     async def _check_groups(self, groups: dict[WatchGroupKey, list[WatchRecord]]) -> None:
@@ -163,6 +211,7 @@ class WatchScheduler:
         for key, watchers in groups.items():
             self._last_check[key] = datetime.now(TAIPEI_TZ)
             try:
+                await self._warm_fares(key)
                 await self.check_group(key, watchers, notify_to=watchers)
             except TDXNotConfiguredError:
                 log.warning("尚未設定 TDX 金鑰，略過排程查詢")
@@ -171,6 +220,20 @@ class WatchScheduler:
                 log.warning("查詢 %s 失敗：%s", key, exc)
             except Exception:
                 log.exception("檢查群組 %s 時發生錯誤", key)
+
+    async def _warm_fares(self, key: WatchGroupKey) -> None:
+        """備妥票價快取供首頁與通知標價；每條路線一天最多試一次，失敗不影響餘位檢查。"""
+        route = (key.rail, key.origin_id, key.dest_id)
+        today = datetime.now(TAIPEI_TZ).date()
+        if self._fares_tried.get(route) == today:
+            return
+        self._fares_tried[route] = today
+        try:
+            await self.fare_service.get_fares(*route)
+        except TDXNotConfiguredError:
+            raise
+        except TDXError as exc:
+            log.warning("取得 %s 票價失敗，暫不標示價格：%s", key, exc)
 
     def check_new_watch(self, watch: WatchRecord) -> None:
         """新增監控後立刻在背景查第一次，不必等下一輪排程。"""
@@ -236,7 +299,10 @@ class WatchScheduler:
                 new_status = offer.status_for_cabin(watch.cabin_class)
                 if not is_improved(old_status, new_status):
                     continue
-                if not await self.db.can_notify(watch.id, offer.train_no, watch.cooldown_sec):
+                # 從售完變成有位是真的有人退票，一律通知；冷卻只用來擋其他狀態的重複提醒
+                if old_status is not SeatStatus.FULL and not await self.db.can_notify(
+                    watch.id, offer.train_no, watch.cooldown_sec
+                ):
                     continue
                 improved_items.append((offer, old_status, new_status))
 
@@ -270,6 +336,9 @@ class WatchScheduler:
         except TDXError:
             pass
 
+        adult_fares = await self.fare_service.cached_adult_fares(
+            watch.rail, watch.origin_id, watch.dest_id, watch.cabin_class
+        )
         lines: list[str] = []
         for offer, old_st, new_st in items[:10]:
             old_txt = old_st.label if old_st else "首次檢查"
@@ -278,6 +347,12 @@ class WatchScheduler:
                 f"{new_st.emoji} **{offer.train_no} 次**｜{time_txt}\n"
                 f"　狀態：`{old_txt}` → **`{new_st.label}`**"
             )
+            price = self.fare_service.price_train(offer, adult_fares)
+            if price and price.student_price is not None:
+                lines[-1] += (
+                    f"\n　大學生 {price.student_label}：**NT$ {price.student_price:,}**"
+                    f"（全票 {price.full:,}）"
+                )
         if len(items) > 10:
             lines.append(f"…另有 {len(items) - 10} 班符合條件，請直接前往官網查看。")
 

@@ -28,6 +28,8 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
+# 台鐵排程每分鐘觸發一次，只保留錯誤訊息，避免洗版
+logging.getLogger("apscheduler").setLevel(logging.ERROR)
 log = logging.getLogger("rail-bot")
 
 COGS = (

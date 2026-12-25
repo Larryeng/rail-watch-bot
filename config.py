@@ -87,7 +87,7 @@ def load_settings() -> Settings:
         fare_cache_ttl_days=max(1, int(os.getenv("FARE_CACHE_TTL_DAYS", "30"))),
         station_cache_ttl_days=max(1, int(os.getenv("STATION_CACHE_TTL_DAYS", "7"))),
         thsr_today_interval_min=max(5, int(os.getenv("THSR_TODAY_INTERVAL_MIN", "12"))),
-        tra_interval_min=max(10, int(os.getenv("TRA_INTERVAL_MIN", "15"))),
+        tra_interval_min=max(1, int(os.getenv("TRA_INTERVAL_MIN", "2"))),
         tdx_monthly_calls=max(1, int(os.getenv("TDX_MONTHLY_CALLS", "4500"))),
         default_max_watches=max(1, int(os.getenv("DEFAULT_MAX_WATCHES", "5"))),
         default_cooldown_sec=max(60, int(os.getenv("DEFAULT_COOLDOWN_SEC", "1800"))),

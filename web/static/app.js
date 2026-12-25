@@ -395,8 +395,11 @@ function boardGroup(w) {
     .map(
       (t) => `
         <li class="train-row">
-          <span class="train-time">${escapeHtml(t.dep || "--:--")}<i>→</i>${escapeHtml(t.arr || "--:--")}</span>
-          <span class="train-name">${escapeHtml(t.type)} ${escapeHtml(t.no)}</span>
+          <div>
+            <div class="train-time">${escapeHtml(t.dep || "--:--")}<i>→</i>${escapeHtml(t.arr || "--:--")}</div>
+            <div class="train-name">${escapeHtml(t.type)} ${escapeHtml(t.no)}</div>
+          </div>
+          ${priceBlock(t)}
           <span class="pill-status st-${escapeHtml(t.status)}">${STATUS_ZH[t.status] || escapeHtml(t.status)}</span>
         </li>`
     )
@@ -412,10 +415,37 @@ function boardGroup(w) {
       </div>
       <div class="board-summary${open ? " has-open" : ""}">
         <span>${summary}</span>
-        ${w.checked_at ? `<span class="muted">${escapeHtml(w.checked_at.slice(11, 16))} 更新</span>` : ""}
+        ${w.checked_at ? `<span class="muted">${escapeHtml(w.checked_at.slice(11, 16))} 更新${w.interval_min ? `，${every(w.interval_min)}查一次` : ""}</span>` : ""}
       </div>
+      ${studentTiers(w)}
       ${trains ? `<ul class="train-list">${trains}</ul>` : ""}
+      ${w.trains.some((t) => t.student_label) ? `<p class="board-note">大學生票名額有限，售完恢復原價。折扣依臺鐵公司「大學生優惠車次表」，實際票價以訂票頁為準。</p>` : ""}
     </section>`;
+}
+
+const money = (n) => `$${Number(n).toLocaleString()}`;
+
+/** 票價：有大學生優惠的車次標出折扣與折扣後價錢，原價列在下方。 */
+function priceBlock(t) {
+  if (!t.price) return "<div></div>";
+  if (!t.student_label) return `<div class="train-price"><span>${money(t.price)}</span></div>`;
+  return `
+    <div class="train-price">
+      <div><span class="student-tag">大學生 ${escapeHtml(t.student_label)}</span><strong>${money(t.student_price)}</strong></div>
+      <div class="full-price"><span>原價 </span>${money(t.price)}</div>
+    </div>`;
+}
+
+/** 高鐵適用車次只在官網公布，這裡列出三種折扣的價錢。 */
+function studentTiers(w) {
+  if (!w.student_tiers.length) return "";
+  const prices = w.student_tiers.map((s) => `${escapeHtml(s.label)} <strong>${money(s.price)}</strong>`).join("、");
+  return `
+    <div class="student-tiers">
+      <span class="student-tag">大學生</span>
+      <span>${prices}</span>
+      <a href="${escapeHtml(w.student_url)}" target="_blank" rel="noopener">查適用車次 ↗</a>
+    </div>`;
 }
 
 function renderNotifications(notifs) {
@@ -614,6 +644,7 @@ function bindEvents() {
                   <div class="data-title">${escapeHtml(o.train_no)} 次 · ${escapeHtml(o.train_type_name)}</div>
                   <div class="data-sub">${escapeHtml(o.dep_time || "--:--")} → ${escapeHtml(o.arr_time || "--:--")}</div>
                 </div>
+                ${priceBlock(o)}
                 <span class="pill-status st-${escapeHtml(o.status)}">${escapeHtml(o.status_label)}</span>
               </div>`
                 )

@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from bot.adapters.thsr import THSRAdapter
 from bot.adapters.tra import TRAAdapter
 from bot.db import Database
-from bot.models import FareRow, Rail, TicketMix, TRA_TRAIN_TYPE_LABELS
+from bot.models import FareRow, Rail, TicketMix, TrainOffer, TRA_TRAIN_TYPE_LABELS
+from bot.student_discount import thsr_student_prices, tra_discount, tra_student_price
 
 log = logging.getLogger(__name__)
 
@@ -18,6 +19,15 @@ class FareSummary:
     unit_prices: dict[str, int]
     total_price: int
     notes: list[str]
+
+
+@dataclass(frozen=True)
+class TrainPrice:
+    """單一車次的全票票價；有大學生優惠時附上折扣與折扣後票價。"""
+
+    full: int
+    student_label: str | None = None
+    student_price: int | None = None
 
 
 class FareService:
@@ -63,6 +73,43 @@ class FareService:
         if fares:
             await self.db.replace_fares(rail, origin_id, dest_id, fares)
         return fares
+
+    async def cached_adult_fares(
+        self, rail: Rail, origin_id: str, dest_id: str, cabin_class: int = 1
+    ) -> dict[int, FareRow]:
+        """只讀快取的全票單程票價（車種代碼 → 票價），不會呼叫 TDX。"""
+        rows = await self.db.get_cached_fares(rail, origin_id, dest_id, self.fare_cache_ttl_days)
+        return {
+            f.train_type: f
+            for f in rows or []
+            if f.ticket_type == 1 and f.fare_class == 1 and f.cabin_class == cabin_class
+        }
+
+    @staticmethod
+    def price_train(offer: TrainOffer, fares: dict[int, FareRow]) -> TrainPrice | None:
+        """依車種找出票價，台鐵再對照大學生優惠車次表。"""
+        if offer.rail is Rail.THSR:
+            fare = fares.get(0)
+            return TrainPrice(fare.price) if fare else None
+        fare = next(
+            (
+                f
+                for code, f in fares.items()
+                if TRA_TRAIN_TYPE_LABELS.get(str(code)) == offer.train_type_name
+            ),
+            None,
+        )
+        if fare is None:
+            return None
+        discount = tra_discount(offer.train_no, offer.travel_date, fare.distance)
+        if discount is None:
+            return TrainPrice(fare.price)
+        return TrainPrice(fare.price, f"{discount}折", tra_student_price(fare.price, discount))
+
+    @staticmethod
+    def thsr_student_tiers(fares: dict[int, FareRow]) -> list[dict[str, str | int]]:
+        """高鐵標準車廂三種大學生折扣的票價。"""
+        return thsr_student_prices(fares[0].price) if 0 in fares else []
 
     async def calculate_mix(
         self,
