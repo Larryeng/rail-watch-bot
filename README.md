@@ -100,6 +100,7 @@ cp .env.example .env
 | `TDX_CLIENT_ID`、`TDX_CLIENT_SECRET` | TDX 金鑰 |
 | `DEFAULT_NOTIFY_CHANNEL_ID` | 預設通知頻道，留空則私訊 |
 | `WEB_ACCESS_TOKEN` | 網頁存取密碼。**對外開放前務必設定**：進得去的人都能看到並修改所有監控 |
+| `WEB_DOMAIN` | 你自己的網域，只用來顯示在網頁左上角，留空則顯示目前網址 |
 | `DONATE_URL` | 贊助頁網址，留空則不顯示贊助區塊 |
 
 啟動後打開 <http://localhost:8080>：
@@ -121,7 +122,7 @@ cp .env.example .env
 ### 1. 下載專案並一鍵安裝
 
 ```bash
-git clone <你的_GITHUB_REPO_URL> /opt/rail-watch-bot
+git clone https://github.com/Larryeng/rail-watch-bot.git /opt/rail-watch-bot
 cd /opt/rail-watch-bot
 chmod +x deploy/install_pi5.sh
 ./deploy/install_pi5.sh
@@ -150,34 +151,44 @@ sudo systemctl enable --now rail-bot
 sudo journalctl -u rail-bot -f
 ```
 
-### 4. 綁定網域 `sharkyy.org`（二選一）
+### 4. 對外開放（選用）
+
+只在自己電腦或家裡網路使用的話，可以跳過這一步。
+
+要從外面連線，請準備一個自己的網域，並從下面兩個方案選一個。**範例中的 `rail.example.com` 都要換成你的網域。**
+
+> - 網域上已經有網站時，請用子網域（例如 `rail.你的網域`），否則原本的網站會連不上。
+> - 對外開放前務必設定 `WEB_ACCESS_TOKEN`。
+> - 建議在 `.env` 設定 `WEB_HOST=127.0.0.1`，外面就不能繞過 HTTPS 直接連 8080 埠。
 
 #### 方案 A（推薦）：Cloudflare Tunnel（免開路由器 Port、自帶 HTTPS）
 
+網域的 DNS 需要交給 Cloudflare 代管。
+
 ```bash
-# 安裝 cloudflared (ARM64)
-curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64 -o /usr/local/bin/cloudflared
+# 安裝 cloudflared（ARM64）
+sudo curl -L -o /usr/local/bin/cloudflared \
+  https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64
 sudo chmod +x /usr/local/bin/cloudflared
 
 # 登入並建立 Tunnel
 cloudflared tunnel login
 cloudflared tunnel create rail-watch
 cp deploy/cloudflared-config.example.yml ~/.cloudflared/config.yml
-nano ~/.cloudflared/config.yml   # 填入你的 Tunnel ID
+nano ~/.cloudflared/config.yml   # 填入 Tunnel ID、使用者名稱和你的網域
 
 # 綁定 DNS 並安裝為服務
-cloudflared tunnel route dns rail-watch sharkyy.org
-sudo cloudflared service install
+cloudflared tunnel route dns rail-watch rail.example.com
+sudo cloudflared --config "$HOME/.cloudflared/config.yml" service install
 sudo systemctl enable --now cloudflared
 ```
-
-> 建議在 `.env` 將 `WEB_HOST=127.0.0.1`，僅讓本機 Tunnel 存取 8080 埠，安全性更高。
 
 #### 方案 B：Caddy 反向代理（有公網 IP 並已轉發 80 / 443）
 
 ```bash
 sudo apt install -y caddy
 sudo cp deploy/Caddyfile /etc/caddy/Caddyfile
+sudo nano /etc/caddy/Caddyfile   # 換成你的網域
 sudo systemctl reload caddy
 ```
 

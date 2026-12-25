@@ -1,5 +1,6 @@
 # 若你有公網 IP 並在路由器轉發 80 / 443 到樹莓派 5，可用 Caddy 自動申請 HTTPS 憑證
-sharkyy.org {
+# 請把 rail.example.com 換成你自己的網域
+rail.example.com {
     encode gzip zstd
     reverse_proxy 127.0.0.1:8080 {
         header_up X-Forwarded-Proto {scheme}

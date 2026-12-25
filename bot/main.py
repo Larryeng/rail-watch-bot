@@ -178,7 +178,7 @@ async def run_all(settings: Settings) -> None:
             "Web UI 已啟動：http://%s:%d （對外網域：%s）",
             settings.web_host,
             settings.web_port,
-            settings.web_domain,
+            settings.web_domain or "未設定",
         )
         tasks.append(asyncio.create_task(uvi_server.serve(), name="web-ui"))
 

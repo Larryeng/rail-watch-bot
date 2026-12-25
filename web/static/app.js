@@ -167,7 +167,7 @@ async function boot() {
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const first = await resp.json();
     state.authRequired = first.auth_required;
-    $("domainBadge").textContent = first.domain || "sharkyy.org";
+    $("domainBadge").textContent = first.domain || location.host;
     if (!first.authenticated) {
       showLogin();
       return;
@@ -350,7 +350,7 @@ function renderOverview(ov) {
     ? "TDX 就緒"
     : "待設定金鑰";
 
-  $("domainBadge").textContent = ov.config.domain;
+  $("domainBadge").textContent = ov.config.domain || location.host;
   $("thsrOfficialLink").href = ov.urls.thsr;
   $("traOfficialLink").href = ov.urls.tra;
   if (ov.urls.donate) $("donateLink").href = ov.urls.donate;
@@ -471,7 +471,7 @@ function renderNotifications(notifs) {
 
 function renderSystemInfo(ov) {
   $("systemInfoList").innerHTML = [
-    ["對外網域", ov.config.domain],
+    ["對外網域", ov.config.domain || "未設定"],
     ["存取密碼保護", ov.config.auth_required ? "已啟用" : "未設定（僅建議內網）"],
     ["TDX API 狀態", ov.config.tdx_configured ? "已設定" : "未設定"],
     ["高鐵當日檢查週期", `每 ${ov.config.thsr_today_interval_min} 分鐘`],

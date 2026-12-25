@@ -43,7 +43,7 @@ sed -e "s|User=pi|User=${CURRENT_USER}|g" \
 echo ""
 echo "✅ 安裝完成！接下來請執行："
 echo "  1. 編輯金鑰：nano ${APP_DIR}/.env"
-echo "     （強烈建議設定 WEB_ACCESS_TOKEN 保護 sharkyy.org！）"
+echo "     （強烈建議設定 WEB_ACCESS_TOKEN 保護網頁面板！）"
 echo "  2. 測試啟動：${APP_DIR}/.venv/bin/python -m bot.main"
 echo "  3. 安裝為開機自動執行服務："
 echo "     sudo cp ${SERVICE_FILE} /etc/systemd/system/rail-bot.service"

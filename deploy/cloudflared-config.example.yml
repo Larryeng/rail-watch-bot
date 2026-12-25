@@ -1,12 +1,13 @@
 # 建議方案：Cloudflare Tunnel（家中寬頻免開 Port、自帶 HTTPS 與 WAF）
-# 1. 將 sharkyy.org DNS 託管於 Cloudflare
+# 1. 將你自己的網域交給 Cloudflare 代管 DNS
 # 2. 執行 cloudflared tunnel login && cloudflared tunnel create rail-watch
-# 3. 將此檔案複製為 ~/.cloudflared/config.yml 並填入 TUNNEL_ID
+# 3. 將此檔案複製為 ~/.cloudflared/config.yml 並填入 Tunnel ID、使用者名稱與網域
 
 tunnel: YOUR_TUNNEL_ID
+# pi 請換成你的 Linux 使用者名稱
 credentials-file: /home/pi/.cloudflared/YOUR_TUNNEL_ID.json
 
 ingress:
-  - hostname: sharkyy.org
+  - hostname: rail.example.com   # 換成你自己的網域
     service: http://127.0.0.1:8080
   - service: http_status:404

@@ -100,7 +100,7 @@ def load_settings() -> Settings:
         web_enabled=_parse_bool(os.getenv("WEB_ENABLED", "true"), default=True),
         web_host=os.getenv("WEB_HOST", "0.0.0.0").strip() or "0.0.0.0",
         web_port=max(1, min(65535, int(os.getenv("WEB_PORT", "8080")))),
-        web_domain=os.getenv("WEB_DOMAIN", "sharkyy.org").strip() or "sharkyy.org",
+        web_domain=os.getenv("WEB_DOMAIN", "").strip(),
         web_access_token=os.getenv("WEB_ACCESS_TOKEN", "").strip(),
         web_only=_parse_bool(os.getenv("WEB_ONLY", "false"), default=False),
         donate_url=_parse_web_url(os.getenv("DONATE_URL", "")),
