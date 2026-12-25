@@ -353,6 +353,8 @@ function renderOverview(ov) {
   $("domainBadge").textContent = ov.config.domain;
   $("thsrOfficialLink").href = ov.urls.thsr;
   $("traOfficialLink").href = ov.urls.tra;
+  if (ov.urls.donate) $("donateLink").href = ov.urls.donate;
+  $("donatePanel").classList.toggle("hidden", !ov.urls.donate);
 
   renderIfChanged("system", { config: ov.config, bot: ov.bot.online, user: ov.bot.user }, () => renderSystemInfo(ov));
 }

@@ -569,6 +569,23 @@ body { overflow-x: hidden; }
 .small { font-size: 12.5px; line-height: 1.5; }
 .divider { height: 1px; background: rgba(255,255,255,0.09); margin: 8px 0; }
 
+/* ── 贊助區塊 ── */
+.donate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 28px;
+}
+.donate-text { max-width: 640px; }
+.donate-text h3 {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.donate-text p { margin-top: 8px; font-size: 14px; line-height: 1.7; }
+.donate-text p.small { font-size: 12.5px; }
+.donate > .btn-liquid { flex-shrink: 0; }
+
 /* ── 資料列 ── */
 .data-list {
   display: flex;
@@ -1489,4 +1506,7 @@ body { overflow-x: hidden; }
     padding-bottom: max(22px, env(safe-area-inset-bottom));
   }
   .kpi-value { font-size: 26px; }
+
+  .donate { flex-direction: column; align-items: flex-start; gap: 16px; }
+  .donate > .btn-liquid { width: 100%; }
 }

@@ -50,6 +50,7 @@ class Settings:
     web_domain: str
     web_access_token: str
     web_only: bool
+    donate_url: str
 
     @property
     def tdx_configured(self) -> bool:
@@ -66,6 +67,12 @@ def _parse_bool(raw: str, default: bool = False) -> bool:
     if not s:
         return default
     return s in {"1", "true", "yes", "on"}
+
+
+def _parse_web_url(raw: str) -> str:
+    """只接受 http(s) 網址；其他內容一律當作沒設定。"""
+    url = raw.strip()
+    return url if url.lower().startswith(("https://", "http://")) else ""
 
 
 def load_settings() -> Settings:
@@ -96,4 +103,5 @@ def load_settings() -> Settings:
         web_domain=os.getenv("WEB_DOMAIN", "sharkyy.org").strip() or "sharkyy.org",
         web_access_token=os.getenv("WEB_ACCESS_TOKEN", "").strip(),
         web_only=_parse_bool(os.getenv("WEB_ONLY", "false"), default=False),
+        donate_url=_parse_web_url(os.getenv("DONATE_URL", "")),
     )

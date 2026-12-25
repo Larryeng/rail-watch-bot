@@ -234,6 +234,7 @@ def create_web_app(
             "urls": {
                 "thsr": THSR_BOOKING_URL,
                 "tra": TRA_BOOKING_URL,
+                "donate": settings.donate_url,
             },
             "server_time": datetime.now(TAIPEI_TZ).isoformat(timespec="seconds"),
         }

@@ -55,6 +55,7 @@ python -m bot.main
 
 - Web UI 預設開啟於 `http://localhost:8080`
 - 若只想先單獨預覽網頁介面，可於 `.env` 設定 `WEB_ONLY=true`。
+- 首頁最下方可顯示贊助區塊：把贊助頁網址填到 `DONATE_URL` 才會出現，留空則不顯示。
 
 ---
 
