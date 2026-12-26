@@ -106,6 +106,26 @@ def _tra_groups(ids: list[str]) -> dict[str, Any]:
     }
 
 
+def _fold(text: str) -> str:
+    return text.strip().replace("臺", "台")
+
+
+def tra_areas(ids: list[str]) -> dict[str, list[str]]:
+    """縣市（在前）與支線（在後）各自包含的車站代碼，順序同官網。"""
+    groups = _tra_groups(ids)
+    return {g["name"]: g["ids"] for g in (*groups["counties"], *groups["lines"])}
+
+
+def match_areas(areas: dict[str, list[str]], query: str) -> list[str]:
+    """用使用者輸入的文字找縣市或支線；沒輸入時只列縣市（支線可輸入名稱找到）。"""
+    q = _fold(query)
+    if not q:
+        lines = {name for name, _ in TRA_LINES}
+        return [name for name in areas if name not in lines]
+    exact = [name for name in areas if _fold(name) == q]
+    return exact or [name for name in areas if q in _fold(name)]
+
+
 def build_catalog(tra: list[Station], thsr: list[Station]) -> dict[str, Any]:
     """組出前端選站器要用的完整目錄（雙鐵車站＋分組）。"""
     empty: dict[str, Any] = {"popular": [], "counties": [], "lines": []}

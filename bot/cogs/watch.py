@@ -10,6 +10,7 @@ from bot.adapters.tra import TRA_BOOKING_URL
 from bot.cogs.common import (
     CABIN_CHOICES,
     RAIL_CHOICES,
+    area_autocomplete,
     parse_csv_tokens,
     parse_rail,
     station_autocomplete,
@@ -42,8 +43,10 @@ class WatchCog(commands.GroupCog, group_name="watch", description="管理個人�
     @app_commands.command(name="add", description="新增一筆監控任務（每個 Discord 帳號獨立計算配額）")
     @app_commands.describe(
         rail="選擇高鐵或台鐵",
-        origin="出發站",
-        dest="到達站",
+        origin_city="出發縣市（也可輸入支線名稱，例如：內灣線）",
+        origin="出發站（依上一欄的縣市列出）",
+        dest_city="到達縣市（也可輸入支線名稱）",
+        dest="到達站（依上一欄的縣市列出）",
         date="乘車日期 YYYY-MM-DD",
         time_start="最早出發時間 HH:MM（預設 00:00）",
         time_end="最晚出發時間 HH:MM（預設 23:59）",
@@ -57,12 +60,19 @@ class WatchCog(commands.GroupCog, group_name="watch", description="管理個人�
         channel="此筆監控通知要發到的頻道（選填，預設依個人設定）",
     )
     @app_commands.choices(rail=RAIL_CHOICES, cabin=CABIN_CHOICES)
-    @app_commands.autocomplete(origin=station_autocomplete, dest=station_autocomplete)
+    @app_commands.autocomplete(
+        origin_city=area_autocomplete,
+        origin=station_autocomplete("origin_city"),
+        dest_city=area_autocomplete,
+        dest=station_autocomplete("dest_city"),
+    )
     async def add(
         self,
         interaction: discord.Interaction,
         rail: app_commands.Choice[str],
+        origin_city: str,
         origin: str,
+        dest_city: str,
         dest: str,
         date: str,
         time_start: str = "00:00",

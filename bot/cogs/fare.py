@@ -5,7 +5,13 @@ from discord import app_commands
 from discord.ext import commands
 
 from bot.adapters.tdx_client import TDXError
-from bot.cogs.common import CABIN_CHOICES, RAIL_CHOICES, parse_rail, station_autocomplete
+from bot.cogs.common import (
+    CABIN_CHOICES,
+    RAIL_CHOICES,
+    area_autocomplete,
+    parse_rail,
+    station_autocomplete,
+)
 from bot.models import CABIN_CLASS_LABELS, Rail, TicketMix
 
 
@@ -16,8 +22,10 @@ class FareCog(commands.Cog):
     @app_commands.command(name="fare", description="查詢台鐵／高鐵各票種票價與組合總價")
     @app_commands.describe(
         rail="選擇台鐵或高鐵",
-        origin="出發站（輸入站名搜尋）",
-        dest="到達站（輸入站名搜尋）",
+        origin_city="出發縣市（也可輸入支線名稱，例如：內灣線）",
+        origin="出發站（依上一欄的縣市列出）",
+        dest_city="到達縣市（也可輸入支線名稱）",
+        dest="到達站（依上一欄的縣市列出）",
         adult="全票張數（預設 1）",
         child="孩童票張數（預設 0）",
         elder="敬老票張數（預設 0）",
@@ -25,12 +33,19 @@ class FareCog(commands.Cog):
         cabin="車廂艙等（商務車廂僅限高鐵）",
     )
     @app_commands.choices(rail=RAIL_CHOICES, cabin=CABIN_CHOICES)
-    @app_commands.autocomplete(origin=station_autocomplete, dest=station_autocomplete)
+    @app_commands.autocomplete(
+        origin_city=area_autocomplete,
+        origin=station_autocomplete("origin_city"),
+        dest_city=area_autocomplete,
+        dest=station_autocomplete("dest_city"),
+    )
     async def fare(
         self,
         interaction: discord.Interaction,
         rail: app_commands.Choice[str],
+        origin_city: str,
         origin: str,
+        dest_city: str,
         dest: str,
         adult: app_commands.Range[int, 0, 20] = 1,
         child: app_commands.Range[int, 0, 20] = 0,
