@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date
+
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -9,6 +11,7 @@ from bot.adapters.thsr import THSR_BOOKING_URL
 from bot.adapters.tra import TRA_BOOKING_URL
 from bot.cogs.common import (
     CABIN_CHOICES,
+    MAX_CHOICES,
     RAIL_CHOICES,
     area_autocomplete,
     parse_csv_tokens,
@@ -17,7 +20,7 @@ from bot.cogs.common import (
     validate_date,
     validate_time_window,
 )
-from bot.models import CABIN_CLASS_LABELS, Rail, TicketMix
+from bot.models import CABIN_CLASS_LABELS, Rail, TicketMix, WatchRecord
 from bot.scheduler import build_booking_view
 
 STATUS_LABELS = {
@@ -25,6 +28,61 @@ STATUS_LABELS = {
     "paused": "⏸️ 已暫停",
     "expired": "⌛ 已過期",
 }
+
+
+WEEKDAY_NAMES = "一二三四五六日"
+STATUS_ORDER = {"active": 0, "paused": 1, "expired": 2}
+
+
+def watch_label(row: dict) -> str:
+    """一行說明一筆監控，例如：#1｜12/27（日）嘉義 → 中壢｜07:00–22:00｜台鐵"""
+    day = date.fromisoformat(row["travel_date"])
+    whole_day = (row["time_start"], row["time_end"]) == ("00:00", "23:59")
+    window = "整天" if whole_day else f"{row['time_start']}–{row['time_end']}"
+    origin = row["origin_name"] or row["origin_id"]
+    dest = row["dest_name"] or row["dest_id"]
+    return (
+        f"#{row['id']}｜{day.month}/{day.day}（{WEEKDAY_NAMES[day.weekday()]}）{origin} → {dest}"
+        f"｜{window}｜{Rail(row['rail']).label}"
+    )
+
+
+def watch_autocomplete(*statuses: str):
+    """建立監控編號的選單。一般使用者只看得到自己的；管理員也看得到別人的，排在後面並標出名字。"""
+
+    async def autocomplete(
+        interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[int]]:
+        bot, me = interaction.client, interaction.user.id
+        is_admin = me in bot.settings.admin_ids
+        rows = await bot.db.list_all_watches(discord_id=None if is_admin else me)
+        rows = [r for r in rows if r["status"] in statuses]
+        rows.sort(
+            key=lambda r: (
+                r["discord_id"] != me,
+                STATUS_ORDER.get(r["status"], 9),
+                r["travel_date"],
+                r["time_start"],
+                r["id"],
+            )
+        )
+        text = str(current or "").strip().lstrip("#")
+        choices: list[app_commands.Choice[int]] = []
+        for r in rows:
+            name = watch_label(r)
+            if r["status"] == "paused":
+                name += "｜已暫停"
+            elif r["status"] == "expired":
+                name += "｜已過期"
+            if r["discord_id"] != me:
+                name += f"｜{r['display_name'] or '未知成員'}"
+            if text in name:
+                choices.append(app_commands.Choice(name=name[:100], value=r["id"]))
+        if not choices and not text:
+            return [app_commands.Choice(name="沒有可以選的監控，用 /watch add 新增", value=0)]
+        return choices[:MAX_CHOICES]
+
+    return autocomplete
 
 
 class WatchCog(commands.GroupCog, group_name="watch", description="管理個人火車票／高鐵票監控清單"):
@@ -38,6 +96,21 @@ class WatchCog(commands.GroupCog, group_name="watch", description="管理個人�
             default_max_watches=self.bot.settings.default_max_watches,
             is_admin=interaction.user.id in self.bot.settings.admin_ids,
             default_notify_channel_id=self.bot.settings.default_notify_channel_id,
+        )
+
+    async def _describe(self, w: WatchRecord) -> str:
+        return watch_label(
+            {
+                "id": w.id,
+                "rail": w.rail.value,
+                "travel_date": w.travel_date,
+                "time_start": w.time_start,
+                "time_end": w.time_end,
+                "origin_id": w.origin_id,
+                "dest_id": w.dest_id,
+                "origin_name": await self.bot.db.get_station_name(w.rail, w.origin_id),
+                "dest_name": await self.bot.db.get_station_name(w.rail, w.dest_id),
+            }
         )
 
     @app_commands.command(name="add", description="新增一筆監控任務（每個 Discord 帳號獨立計算配額）")
@@ -206,7 +279,8 @@ class WatchCog(commands.GroupCog, group_name="watch", description="管理個人�
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @app_commands.command(name="toggle", description="暫停或恢復指定的監控任務")
-    @app_commands.describe(watch_id="監控編號（可由 /watch list 查詢）")
+    @app_commands.describe(watch_id="選擇要暫停或恢復的監控")
+    @app_commands.autocomplete(watch_id=watch_autocomplete("active", "paused"))
     async def toggle(self, interaction: discord.Interaction, watch_id: int) -> None:
         await interaction.response.defer(ephemeral=True)
         await self._ensure_caller(interaction)
@@ -232,12 +306,13 @@ class WatchCog(commands.GroupCog, group_name="watch", description="管理個人�
 
         await self.bot.db.set_watch_status(watch_id, new_status)
         await interaction.followup.send(
-            f"監控 `#{watch_id}` 已切換為：**{STATUS_LABELS.get(new_status, new_status)}**。",
+            f"{await self._describe(w)}\n已切換為：**{STATUS_LABELS.get(new_status, new_status)}**。",
             ephemeral=True,
         )
 
     @app_commands.command(name="remove", description="刪除指定的監控任務")
-    @app_commands.describe(watch_id="監控編號")
+    @app_commands.describe(watch_id="選擇要刪除的監控")
+    @app_commands.autocomplete(watch_id=watch_autocomplete("active", "paused", "expired"))
     async def remove(self, interaction: discord.Interaction, watch_id: int) -> None:
         await interaction.response.defer(ephemeral=True)
         await self._ensure_caller(interaction)
@@ -250,10 +325,11 @@ class WatchCog(commands.GroupCog, group_name="watch", description="管理個人�
             await interaction.followup.send("你只能刪除自己的監控任務。", ephemeral=True)
             return
         await self.bot.db.set_watch_status(watch_id, "deleted")
-        await interaction.followup.send(f"已刪除監控 `#{watch_id}`。", ephemeral=True)
+        await interaction.followup.send(f"已刪除監控：{await self._describe(w)}", ephemeral=True)
 
     @app_commands.command(name="check", description="手動即時檢查一筆監控目前的車次與狀態")
-    @app_commands.describe(watch_id="監控編號")
+    @app_commands.describe(watch_id="選擇要立即檢查的監控")
+    @app_commands.autocomplete(watch_id=watch_autocomplete("active", "paused"))
     async def check(self, interaction: discord.Interaction, watch_id: int) -> None:
         await interaction.response.defer(ephemeral=True)
         await self._ensure_caller(interaction)

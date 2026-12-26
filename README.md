@@ -201,8 +201,8 @@ sudo systemctl reload caddy
 | `/fare` | 查詢台鐵／高鐵票價與多票種組合總價（同樣先選縣市） |
 | `/watch add` | 新增個人監控：先選縣市再選車站，並設定日期、時段、票種與艙等 |
 | `/watch list` | 檢視自己的監控清單與啟用配額 |
-| `/watch toggle` / `remove` | 暫停、恢復或刪除監控 |
-| `/watch check` | 手動即時檢查單筆監控的車次狀態 |
+| `/watch toggle` / `remove` | 暫停、恢復或刪除監控（從選單選，標出日期與起訖站） |
+| `/watch check` | 手動即時檢查單筆監控的車次狀態（同樣從選單選） |
 | `/settings notify` / `info` | 切換 DM 或頻道通知、檢視個人配額 |
 | `/admin overview` / `limit` / `pause_user` / `refresh` | 管理員總覽、調額度、強制暫停與重整快取 |
 
