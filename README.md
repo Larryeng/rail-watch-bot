@@ -237,3 +237,7 @@ sudo systemctl restart rail-bot
 - 餘位、票價與時刻：交通部 [TDX 運輸資料流通服務](https://tdx.transportdata.tw/)
 - 台鐵大學生優惠車次表與車站分組：國營臺灣鐵路股份有限公司
 - 高鐵大學生優惠的適用車次須經書面同意才能引用，因此只附上官網連結，不自動抓取
+
+## 授權
+
+本專案採用 [MIT 授權](LICENSE)。網頁內附的 Inter 字型不在此限，採用 [SIL Open Font License 1.1](web/static/fonts/Inter-LICENSE.txt)。
